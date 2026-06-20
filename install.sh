@@ -20,6 +20,7 @@ BACKUP_DIR="$CLAUDE_DIR/backups/pre-install-$(date +%Y%m%dT%H%M%S)"
 
 MODE="symlink"
 PRESET=""   # "all" | "minimal" | ""
+DRY_RUN=0   # --dry-run: show the settings.json merge without writing
 
 for arg in "$@"; do
   case "$arg" in
@@ -28,13 +29,14 @@ for arg in "$@"; do
     --symlink)   MODE="symlink" ;;
     --all)       PRESET="all" ;;
     --minimal)   PRESET="minimal" ;;
+    --dry-run)   DRY_RUN=1 ;;
     -h|--help)
       grep -E '^# ' "$0" | sed 's/^# //; s/^#$//'
       exit 0
       ;;
     *)
       echo "error: unknown flag: $arg" >&2
-      echo "usage: $0 [--all|--minimal|--symlink|--copy|--uninstall]" >&2
+      echo "usage: $0 [--all|--minimal|--symlink|--copy|--uninstall] [--dry-run]" >&2
       exit 2
       ;;
   esac
@@ -86,6 +88,19 @@ COMP_COUNT=6
 # Statusline files — always installed (no prompt).
 STATUSLINE_FILES="statusline.sh:statusline.sh"
 
+# Shared hook libraries — installed whenever ANY hook component is selected.
+# All hooks require hook-utils; ruflo additionally requires classifier.
+HOOK_LIB_FILES="hooks/lib/classifier.js:hooks/lib/classifier.js hooks/lib/hook-utils.js:hooks/lib/hook-utils.js"
+
+# Shared script libraries — installed whenever the generic dispatcher is.
+SCRIPT_LIB_FILES="scripts/lib/resolve-args.py:scripts/lib/resolve-args.py scripts/lib/validate-registry.py:scripts/lib/validate-registry.py"
+
+# Install doctor + /check-orchestrator — always installed (the diagnostic gate).
+DOCTOR_FILES="scripts/check-install.sh:scripts/check-install.sh commands/check-orchestrator.md:commands/check-orchestrator.md"
+
+# /why-routed command — installed with the RuFlo routing component.
+WHY_ROUTED_FILES="commands/why-routed.md:commands/why-routed.md"
+
 # ---------------------------------------------------------------------------
 # Prompt helper — asks "Install X? [Y/n]" and sets the answer variable.
 # Usage: prompt_yes VARNAME "label"
@@ -129,8 +144,8 @@ decide_components() {
 # Build the active FILES list from chosen components.
 # ---------------------------------------------------------------------------
 build_files_list() {
-  # Always include statusline.
-  ACTIVE_FILES="$STATUSLINE_FILES"
+  # Always include statusline + install doctor.
+  ACTIVE_FILES="$STATUSLINE_FILES $DOCTOR_FILES"
 
   local i=0
   while [ "$i" -lt "$COMP_COUNT" ]; do
@@ -142,9 +157,19 @@ build_files_list() {
     i=$(( i + 1 ))
   done
 
-  # Include generic dispatcher + /dispatch command whenever codex or gemini is selected.
+  # Shared hook libraries whenever any hook component (budget/ruflo/logrotate) is selected.
+  if [ "${INSTALL_2:-0}" -eq 1 ] || [ "${INSTALL_4:-0}" -eq 1 ] || [ "${INSTALL_5:-0}" -eq 1 ]; then
+    ACTIVE_FILES="$ACTIVE_FILES $HOOK_LIB_FILES"
+  fi
+
+  # /why-routed ships with the RuFlo routing component.
+  if [ "${INSTALL_4:-0}" -eq 1 ]; then
+    ACTIVE_FILES="$ACTIVE_FILES $WHY_ROUTED_FILES"
+  fi
+
+  # Generic dispatcher + /dispatch command + script libs whenever codex or gemini is selected.
   if [ "${INSTALL_0:-0}" -eq 1 ] || [ "${INSTALL_1:-0}" -eq 1 ]; then
-    ACTIVE_FILES="$ACTIVE_FILES $DISPATCH_GENERIC_FILES"
+    ACTIVE_FILES="$ACTIVE_FILES $DISPATCH_GENERIC_FILES $SCRIPT_LIB_FILES"
   fi
 }
 
@@ -179,7 +204,7 @@ check_deps() {
 install_files() {
   echo "-> Installing to $CLAUDE_DIR (mode: $MODE)"
 
-  mkdir -p "$CLAUDE_DIR/scripts" "$CLAUDE_DIR/commands" "$CLAUDE_DIR/hooks"
+  mkdir -p "$CLAUDE_DIR/scripts/lib" "$CLAUDE_DIR/commands" "$CLAUDE_DIR/hooks/lib"
 
   local backed_up=0
   for entry in $ACTIVE_FILES; do
@@ -187,6 +212,9 @@ install_files() {
     local rel="${entry##*:}"
     local src_path="$REPO_DIR/$src"
     local tgt_path="$CLAUDE_DIR/$rel"
+
+    # Ensure the target's parent directory exists (e.g. hooks/lib, scripts/lib).
+    mkdir -p "$(dirname "$tgt_path")"
 
     # Back up if target exists and isn't already our symlink.
     if [ -e "$tgt_path" ] || [ -L "$tgt_path" ]; then
@@ -212,13 +240,14 @@ install_files() {
   done
 
   chmod +x "$CLAUDE_DIR/statusline.sh" "$CLAUDE_DIR/scripts/"*.sh 2>/dev/null || true
+  chmod +x "$CLAUDE_DIR/scripts/lib/"*.py 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------
 # Uninstall: walk the full set of all known files.
 # ---------------------------------------------------------------------------
 uninstall_files() {
-  local all_files="$STATUSLINE_FILES $COMP_FILES_0 $COMP_FILES_1 $COMP_FILES_2 $COMP_FILES_3 $COMP_FILES_4 $COMP_FILES_5 $DISPATCH_GENERIC_FILES"
+  local all_files="$STATUSLINE_FILES $COMP_FILES_0 $COMP_FILES_1 $COMP_FILES_2 $COMP_FILES_3 $COMP_FILES_4 $COMP_FILES_5 $DISPATCH_GENERIC_FILES $HOOK_LIB_FILES $SCRIPT_LIB_FILES $DOCTOR_FILES $WHY_ROUTED_FILES"
   echo "-> Uninstalling from $CLAUDE_DIR"
   for entry in $all_files; do
     local rel="${entry##*:}"
@@ -295,208 +324,249 @@ PY
 }
 
 run_model_wizard() {
-  # Only run when at least one dispatch component was installed.
-  if [ "${INSTALL_0:-0}" -eq 0 ] && [ "${INSTALL_1:-0}" -eq 0 ]; then
-    return
-  fi
-
-  echo ""
-  echo "─────────────────────────────────────────"
-  echo "Model registry: $HOME/.claude/orchestrator-models.json"
-  echo "─────────────────────────────────────────"
-  echo "Models the statusline + /dispatch will know about."
-  echo "Press Enter to accept defaults. Leave a field blank to skip a model."
-  echo ""
-
+  # The registry is ALWAYS written (the statusline + /dispatch depend on it).
+  # It is decoupled from which dispatch component was selected: detected
+  # codex/gemini binaries are added with sensible defaults so the statusline
+  # rows and /dispatch work out of the box.
   REGISTRY_FILE="$HOME/.claude/orchestrator-models.json"
   MODELS_TMP="$(mktemp /tmp/orchestrator-models-XXXXXX.txt)"
   trap 'rm -f "$MODELS_TMP"' EXIT
 
+  echo ""
+  echo "─────────────────────────────────────────"
+  echo "Model registry: $REGISTRY_FILE"
+  echo "─────────────────────────────────────────"
+
   # Back up existing registry if present
   if [ -f "$REGISTRY_FILE" ]; then
-    local bk_dir="$BACKUP_DIR"
-    mkdir -p "$bk_dir"
-    cp "$REGISTRY_FILE" "$bk_dir/orchestrator-models.json"
-    echo "info: backed up existing registry to $bk_dir/orchestrator-models.json"
+    mkdir -p "$BACKUP_DIR"
+    cp "$REGISTRY_FILE" "$BACKUP_DIR/orchestrator-models.json"
+    echo "info: backed up existing registry to $BACKUP_DIR/orchestrator-models.json"
   fi
 
-  # ── Codex ────────────────────────────────────────────────────────────────
-  codex_default_bin="$(_autodetect_bin codex)"
-  local add_codex
-  printf "Add codex? [Y/n]: "; read -r add_codex </dev/tty
-  case "${add_codex:-y}" in
-    [Yy]*)
-      _prompt_field "  Path to codex binary" "${codex_default_bin:-codex}" codex_bin
-      _prompt_field "  Display name"         "codex plus"                   codex_disp
-      _prompt_field "  Model label"          "gpt-5.4"                      codex_mlabel
-      _prompt_field "  5h rate limit"        "50"                           codex_cap
-      _emit_model_json \
-        "codex" "$codex_disp" "$codex_mlabel" \
-        "$codex_bin" \
-        "exec --dangerously-bypass-approvals-and-sandbox" \
-        "$codex_cap" "#10a37f" "~/.claude/codex-last.json" \
-        >> "$MODELS_TMP"
-      ;;
-  esac
+  if [ -n "$PRESET" ]; then
+    # ── Non-interactive: auto-detect codex / gemini and add with defaults ────
+    echo "Auto-detecting models (non-interactive)…"
+    local cbin gbin
+    cbin="$(_autodetect_bin codex)"
+    if [ -n "$cbin" ]; then
+      _emit_model_json "codex" "codex plus" "gpt-5.4" "$cbin" \
+        "exec {prompt_text}" "50" "#10a37f" "~/.claude/codex-last.json" >> "$MODELS_TMP"
+      echo "  + codex ($cbin)"
+    fi
+    gbin="$(_autodetect_bin gemini)"
+    if [ -n "$gbin" ]; then
+      _emit_model_json "gemini" "gemini pro" "3.1-pro-preview" "$gbin" \
+        "--yolo -m gemini-3.1-pro-preview -p {prompt_text}" "100" "#9c5df7" "~/.claude/gemini-last.json" >> "$MODELS_TMP"
+      echo "  + gemini ($gbin)"
+    fi
+  else
+    # ── Interactive ──────────────────────────────────────────────────────────
+    echo "Models the statusline + /dispatch will know about."
+    echo "Press Enter to accept defaults. Decline a model to skip it."
+    echo ""
 
-  # ── Gemini ───────────────────────────────────────────────────────────────
-  gemini_default_bin="$(_autodetect_bin gemini)"
-  local add_gemini
-  printf "Add gemini? [Y/n]: "; read -r add_gemini </dev/tty
-  case "${add_gemini:-y}" in
-    [Yy]*)
-      _prompt_field "  Path to gemini binary" "${gemini_default_bin:-gemini}" gemini_bin
-      _prompt_field "  Display name"          "gemini pro"                    gemini_disp
-      _prompt_field "  Model label"           "3.1-pro-preview"               gemini_mlabel
-      _prompt_field "  5h rate limit"         "100"                           gemini_cap
-      _emit_model_json \
-        "gemini" "$gemini_disp" "$gemini_mlabel" \
-        "$gemini_bin" \
-        "--yolo -m gemini-3.1-pro-preview -p \"\$(cat {prompt_file})\"" \
-        "$gemini_cap" "#9c5df7" "~/.claude/gemini-last.json" \
-        >> "$MODELS_TMP"
-      ;;
-  esac
-
-  # ── Additional models loop ───────────────────────────────────────────────
-  while true; do
-    local add_more
-    printf "Add another model? [y/N]: "; read -r add_more </dev/tty
-    case "${add_more:-n}" in
-      [Yy]*) ;;
-      *) break ;;
+    codex_default_bin="$(_autodetect_bin codex)"
+    local add_codex
+    printf "Add codex? [Y/n]: "; read -r add_codex </dev/tty
+    case "${add_codex:-y}" in
+      [Yy]*)
+        _prompt_field "  Path to codex binary" "${codex_default_bin:-codex}" codex_bin
+        _prompt_field "  Display name"         "codex plus"                   codex_disp
+        _prompt_field "  Model label"          "gpt-5.4"                      codex_mlabel
+        _prompt_field "  5h rate limit"        "50"                           codex_cap
+        # Sandbox bypass is NOT baked into the registry — use /dispatch-codex
+        # (CODEX_BYPASS_SANDBOX=1) if you need it.
+        _emit_model_json \
+          "codex" "$codex_disp" "$codex_mlabel" \
+          "$codex_bin" "exec {prompt_text}" \
+          "$codex_cap" "#10a37f" "~/.claude/codex-last.json" \
+          >> "$MODELS_TMP"
+        ;;
     esac
 
-    local xid xdisp xlabel xcmd xargs xcap xcol xlast
-    _prompt_field "  Model ID (e.g. qwen, ollama, llm)" "" xid
-    [ -z "$xid" ] && echo "  (skipped — no ID given)" && continue
+    gemini_default_bin="$(_autodetect_bin gemini)"
+    local add_gemini
+    printf "Add gemini? [Y/n]: "; read -r add_gemini </dev/tty
+    case "${add_gemini:-y}" in
+      [Yy]*)
+        _prompt_field "  Path to gemini binary" "${gemini_default_bin:-gemini}" gemini_bin
+        _prompt_field "  Display name"          "gemini pro"                    gemini_disp
+        _prompt_field "  Model label"           "3.1-pro-preview"               gemini_mlabel
+        _prompt_field "  5h rate limit"         "100"                           gemini_cap
+        _emit_model_json \
+          "gemini" "$gemini_disp" "$gemini_mlabel" \
+          "$gemini_bin" "--yolo -m gemini-3.1-pro-preview -p {prompt_text}" \
+          "$gemini_cap" "#9c5df7" "~/.claude/gemini-last.json" \
+          >> "$MODELS_TMP"
+        ;;
+    esac
 
-    xbin_default="$(_autodetect_bin "$xid")"
-    _prompt_field "  Path to binary" "${xbin_default:-$xid}" xcmd
-    _prompt_field "  Display name"   "$xid"                   xdisp
-    _prompt_field "  Model label"    ""                        xlabel
-    echo "  Args template — use {prompt_file} for the prompt path."
-    echo "  Example for 'llm': run {prompt_file}"
-    echo "  Example for 'ollama': run llama3 -f {prompt_file}"
-    _prompt_field "  Args template" "{prompt_file}" xargs
-    _prompt_field "  5h rate limit (blank = no bar)" "" xcap
-    _prompt_field "  Color (#rrggbb, blank = white)"  "" xcol
-    [ -z "$xcol" ] && xcol="#e6e6e6"
-    xlast="~/.claude/${xid}-last.json"
-    _emit_model_json \
-      "$xid" "$xdisp" "$xlabel" "$xcmd" "$xargs" "$xcap" "$xcol" "$xlast" \
-      >> "$MODELS_TMP"
-  done
+    while true; do
+      local add_more
+      printf "Add another model? [y/N]: "; read -r add_more </dev/tty
+      case "${add_more:-n}" in
+        [Yy]*) ;;
+        *) break ;;
+      esac
 
-  # ── Merge fragments into final registry ─────────────────────────────────
+      local xid xdisp xlabel xcmd xargs xcap xcol xlast
+      _prompt_field "  Model ID (e.g. qwen, ollama, llm)" "" xid
+      [ -z "$xid" ] && echo "  (skipped — no ID given)" && continue
+
+      xbin_default="$(_autodetect_bin "$xid")"
+      _prompt_field "  Path to binary" "${xbin_default:-$xid}" xcmd
+      _prompt_field "  Display name"   "$xid"                   xdisp
+      _prompt_field "  Model label"    ""                        xlabel
+      echo "  Args template — placeholders: {prompt_file} {prompt_text} {output_file}."
+      echo "  Example for 'llm':    run {prompt_file}"
+      echo "  Example inline:       -p {prompt_text}"
+      _prompt_field "  Args template" "{prompt_file}" xargs
+      _prompt_field "  5h rate limit (blank = no bar)" "" xcap
+      _prompt_field "  Color (#rrggbb, blank = white)"  "" xcol
+      [ -z "$xcol" ] && xcol="#e6e6e6"
+      xlast="~/.claude/${xid}-last.json"
+      _emit_model_json \
+        "$xid" "$xdisp" "$xlabel" "$xcmd" "$xargs" "$xcap" "$xcol" "$xlast" \
+        >> "$MODELS_TMP"
+    done
+  fi
+
+  # ── Always write a valid registry (empty models array if nothing added) ──
   if [ -s "$MODELS_TMP" ]; then
-    # Wrap each top-level JSON object in an array, deduplicate by id (last wins),
-    # then emit the registry structure.
     jq -s 'map(.) | unique_by(.id) | {version: 1, models: .}' "$MODELS_TMP" \
       > "$REGISTRY_FILE"
-    echo ""
-    echo "-> Wrote model registry: $REGISTRY_FILE"
-    jq -r '.models[] | "   \(.id)  \(.command)"' "$REGISTRY_FILE" 2>/dev/null || true
   else
-    echo "-> No models added; skipping registry write."
+    printf '{\n  "version": 1,\n  "models": []\n}\n' > "$REGISTRY_FILE"
   fi
+  echo "-> Wrote model registry: $REGISTRY_FILE"
+  jq -r '.models[] | "   \(.id)  \(.command)"' "$REGISTRY_FILE" 2>/dev/null || true
 
   rm -f "$MODELS_TMP"
 }
 
 # ---------------------------------------------------------------------------
-# Settings hint — only print blocks for what was actually installed.
+# Build the list of hook specs to ensure, based on installed components.
+# Echoes a JSON array of { event, matcher, command }.
 # ---------------------------------------------------------------------------
-print_settings_hint() {
-  cat <<'HEADER'
-
-----------------------------------------------------------------
-Next step: merge this into ~/.claude/settings.json
-----------------------------------------------------------------
-
-Statusline (always):
-  "statusLine": {
-    "type": "command",
-    "command": "bash ~/.claude/statusline.sh",
-    "padding": 2,
-    "refreshInterval": 10
+build_hook_specs() {
+  local specs='[]'
+  # $4 = match substring (script basename) used for idempotent dedup, so an
+  # existing registration with an absolute path isn't duplicated by our tilde one.
+  _add() {
+    specs="$(jq -c --arg e "$1" --arg m "$2" --arg c "$3" --arg k "$4" \
+      '. + [{event:$e, matcher:$m, command:$c, match:$k}]' <<<"$specs")"
   }
-HEADER
+  [ "${INSTALL_2:-0}" -eq 1 ] && _add "UserPromptSubmit" "" "node ~/.claude/hooks/auto-budget-check.js" "auto-budget-check.js"
+  [ "${INSTALL_4:-0}" -eq 1 ] && _add "PreToolUse" "Agent" "node ~/.claude/hooks/ruflo-model-enforcer.js" "ruflo-model-enforcer.js"
+  [ "${INSTALL_5:-0}" -eq 1 ] && _add "SessionStart" "" "node ~/.claude/hooks/weekly-maintenance.js" "weekly-maintenance.js"
+  printf '%s' "$specs"
+}
 
-  # Collect hook lines for components that were installed.
-  local user_prompt_hooks=""
-  local session_start_hooks=""
-  local pre_tool_hooks=""
+# Fallback: print the snippet for manual merge (used only if jq merge can't run).
+print_settings_snippet() {
+  echo ""
+  echo "Merge this into ~/.claude/settings.json manually (see examples/settings.json):"
+  cat "$REPO_DIR/examples/settings.json"
+}
 
-  if [ "${INSTALL_2:-0}" -eq 1 ]; then
-    user_prompt_hooks='          { "type": "command", "command": "node ~/.claude/hooks/auto-budget-check.js" }'
-  fi
-  if [ "${INSTALL_5:-0}" -eq 1 ]; then
-    session_start_hooks='          { "type": "command", "command": "node ~/.claude/hooks/weekly-maintenance.js" }'
-  fi
-  if [ "${INSTALL_4:-0}" -eq 1 ]; then
-    pre_tool_hooks='          { "type": "command", "command": "node ~/.claude/hooks/ruflo-model-enforcer.js" }'
-  fi
+# ---------------------------------------------------------------------------
+# Merge the statusLine + hook registrations into ~/.claude/settings.json using
+# jq. Idempotent (re-running does not duplicate entries), preserves unrelated
+# settings and other hooks (e.g. a Bash-matcher PreToolUse hook), backs up the
+# existing file, and writes atomically. Honors --dry-run.
+# ---------------------------------------------------------------------------
+merge_settings() {
+  local SETTINGS="$HOME/.claude/settings.json"
+  local specs sl input merged
+  specs="$(build_hook_specs)"
+  sl='{"type":"command","command":"bash ~/.claude/statusline.sh","padding":2,"refreshInterval":10}'
 
-  # Only print the hooks block if at least one hook was installed.
-  local has_hooks=0
-  [ -n "$user_prompt_hooks" ]  && has_hooks=1
-  [ -n "$session_start_hooks" ] && has_hooks=1
-  [ -n "$pre_tool_hooks" ]     && has_hooks=1
+  # jq program: set statusLine (only if not already pointing at statusline.sh),
+  # then fold in each hook spec idempotently.
+  # Dedup is by $match (script basename, substring) so an existing registration
+  # using an absolute path is recognized and not duplicated by our tilde path.
+  local prog='
+    def ensure($event; $matcher; $command; $match):
+      .hooks = (.hooks // {})
+      | .hooks[$event] = (.hooks[$event] // [])
+      | if (any(.hooks[$event][];
+                ((.matcher // "") == $matcher)
+                and (any((.hooks // [])[]; (.command // "") | contains($match)))))
+        then .
+        else
+          (.hooks[$event] | map((.matcher // "") == $matcher) | index(true)) as $gi
+          | if $gi == null
+            then .hooks[$event] += [ (if $matcher == ""
+                  then {hooks:[{type:"command",command:$command}]}
+                  else {matcher:$matcher, hooks:[{type:"command",command:$command}]} end) ]
+            else .hooks[$event][$gi].hooks += [{type:"command",command:$command}]
+            end
+        end;
+    ( if (.statusLine.command // "" | test("statusline\\.sh")) then . else .statusLine = $sl end )
+    | reduce $specs[] as $s (.; ensure($s.event; $s.matcher; $s.command; $s.match))
+  '
 
-  if [ "$has_hooks" -eq 1 ]; then
-    echo ""
-    echo "Hooks (merge into existing \"hooks\" section if present):"
-    echo "  \"hooks\": {"
+  echo ""
+  echo "─────────────────────────────────────────"
+  echo "Wiring settings.json: $SETTINGS"
+  echo "─────────────────────────────────────────"
 
-    if [ -n "$user_prompt_hooks" ]; then
-      cat <<BLOCK
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-$user_prompt_hooks
-        ]
-      }
-    ],
-BLOCK
+  if [ -f "$SETTINGS" ]; then
+    if ! jq empty "$SETTINGS" 2>/dev/null; then
+      echo "warning: $SETTINGS is not valid JSON — refusing to merge (won't clobber it)."
+      print_settings_snippet
+      return
     fi
-
-    if [ -n "$pre_tool_hooks" ]; then
-      cat <<BLOCK
-    "PreToolUse": [
-      {
-        "matcher": "Agent",
-        "hooks": [
-$pre_tool_hooks
-        ]
-      }
-    ],
-BLOCK
-    fi
-
-    if [ -n "$session_start_hooks" ]; then
-      cat <<BLOCK
-    "SessionStart": [
-      {
-        "hooks": [
-$session_start_hooks
-        ]
-      }
-    ]
-BLOCK
-    fi
-
-    echo "  }"
+    input="$(cat "$SETTINGS")"
+  else
+    input="{}"
   fi
 
-  cat <<'FOOTER'
+  if ! merged="$(jq --argjson specs "$specs" --argjson sl "$sl" "$prog" <<<"$input")"; then
+    echo "warning: jq merge failed — falling back to a manual snippet."
+    print_settings_snippet
+    return
+  fi
 
-See examples/settings.json for a complete snippet.
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "(--dry-run) merged settings.json preview — NOT written:"
+    echo "$merged" | jq .
+    return
+  fi
 
-If Claude Code is already running, restart it to pick up the new statusline
-and hook registrations.
-----------------------------------------------------------------
-FOOTER
+  if [ -f "$SETTINGS" ]; then
+    mkdir -p "$BACKUP_DIR"
+    cp "$SETTINGS" "$BACKUP_DIR/settings.json"
+    echo "info: backed up settings.json to $BACKUP_DIR/settings.json"
+  fi
+
+  local tmp
+  tmp="$(mktemp)"
+  if echo "$merged" | jq . > "$tmp" && mv "$tmp" "$SETTINGS"; then
+    echo "-> Merged statusLine + hook registrations into $SETTINGS"
+  else
+    rm -f "$tmp"
+    echo "warning: failed to write $SETTINGS"
+    print_settings_snippet
+    return
+  fi
+
+  # Post-merge verification: confirm every installed hook is registered (matched
+  # by script basename so absolute- or tilde-path registrations both count).
+  local missing=0 k
+  while IFS= read -r k; do
+    [ -z "$k" ] && continue
+    if ! jq -e --arg k "$k" '[.. | objects | .command? // empty] | any(contains($k))' "$SETTINGS" >/dev/null; then
+      echo "warning: hook not registered after merge: $k"
+      missing=1
+    fi
+  done < <(jq -r '.[].match' <<<"$specs")
+  [ "$missing" -eq 0 ] && echo "-> Verified: all installed hooks are registered."
+
+  echo ""
+  echo "If Claude Code is already running, restart it to load the new statusline"
+  echo "and hook registrations."
 }
 
 # ---------------------------------------------------------------------------
@@ -515,9 +585,14 @@ case "$MODE" in
     build_files_list
     install_files
     run_model_wizard
-    print_settings_hint
+    merge_settings
     echo ""
     echo "Install complete."
+    # Final self-check: confirm the live install is actually wired up.
+    if [ "$DRY_RUN" -eq 0 ] && [ -x "$CLAUDE_DIR/scripts/check-install.sh" ]; then
+      echo ""
+      "$CLAUDE_DIR/scripts/check-install.sh" || true
+    fi
     ;;
   uninstall)
     uninstall_files

@@ -45,7 +45,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 START_EPOCH="$(date +%s)"
 
-codex exec --dangerously-bypass-approvals-and-sandbox "$(cat "$SPEC_FILE")" 2>&1 \
+# Sandbox bypass is OPT-IN. By default Codex runs with its normal approvals and
+# sandbox. Set CODEX_BYPASS_SANDBOX=1 to dispatch with
+# --dangerously-bypass-approvals-and-sandbox (full bypass — only enable if you
+# trust the dispatched task and understand the implications).
+CODEX_EXEC_FLAGS=()
+if [ "${CODEX_BYPASS_SANDBOX:-0}" = "1" ]; then
+  CODEX_EXEC_FLAGS+=(--dangerously-bypass-approvals-and-sandbox)
+fi
+
+codex exec "${CODEX_EXEC_FLAGS[@]+"${CODEX_EXEC_FLAGS[@]}"}" "$(cat "$SPEC_FILE")" 2>&1 \
   | tee -a "$LOG_FILE"
 EXIT_CODE="${PIPESTATUS[0]}"
 

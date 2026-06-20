@@ -2,21 +2,23 @@
 'use strict';
 
 // Weekly maintenance (SessionStart hook)
-// Runs lightweight housekeeping tasks on a 7-day cadence:
+// Runs lightweight housekeeping on a 7-day cadence:
 //   1. Rotate dispatch logs older than 30 days (prevents ~/.claude/logs/ growth)
 //   2. Refresh the Gemini model cache (catches preview model rotations early)
 //
-// All tasks fire in the background (`child.unref()`) so session startup is
-// never blocked. A marker file records the last run; if <7 days old, the
-// hook is a no-op.
+// Tasks fire in the background (`child.unref()`) so session startup is never
+// blocked. A marker file records the last run; if <7 days old, it's a no-op.
 //
-// Exit 0 always — maintenance must never block session start.
+// Exit 0 always — maintenance must never block session start. Best-effort, but
+// NOT silent: a missing script or spawn failure is recorded in the unified
+// ~/.claude/hooks/orchestrator.log so it's diagnosable.
 
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { HOME, logEvent, readStdin } = require('./lib/hook-utils');
 
-const HOME = process.env.HOME || '/tmp';
+const HOOK = 'weekly-maintenance';
 const MARKER = path.join(HOME, '.claude/.weekly-maintenance-last-run');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -29,34 +31,38 @@ function isStale() {
   }
 }
 
-function fireBackground(cmd, args) {
+function fireBackground(scriptPath, args) {
+  const name = path.basename(scriptPath);
+  if (!fs.existsSync(scriptPath)) {
+    logEvent(HOOK, 'spawn', 'skip', { script: name, reason: 'not-installed' });
+    return;
+  }
   try {
-    const child = spawn(cmd, args, {
-      stdio: 'ignore',
-      detached: true,
-    });
+    const child = spawn(scriptPath, args, { stdio: 'ignore', detached: true });
+    child.on('error', err => logEvent(HOOK, 'spawn', 'error', { script: name, error: err.message }));
     child.unref();
-  } catch {
-    // Never surface failures — maintenance is best-effort
+    logEvent(HOOK, 'spawn', 'launched', { script: name });
+  } catch (err) {
+    logEvent(HOOK, 'spawn', 'error', { script: name, error: err.message });
   }
 }
 
-function main() {
-  // Always pass stdin through (hook contract for SessionStart)
-  let raw = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', c => { raw += c; });
-  process.stdin.on('end', () => {
-    if (isStale()) {
-      fireBackground(path.join(HOME, '.claude/scripts/rotate-logs.sh'), ['--quiet']);
-      fireBackground(path.join(HOME, '.claude/scripts/gemini-refresh-model-cache.sh'), ['--quiet']);
-      // Touch marker. Do this synchronously so subsequent starts within the
-      // same session reflect that we kicked off maintenance.
-      try { fs.writeFileSync(MARKER, new Date().toISOString() + '\n'); } catch {}
+async function main() {
+  await readStdin(); // SessionStart contract: drain stdin before responding
+
+  if (isStale()) {
+    logEvent(HOOK, 'run', 'start');
+    fireBackground(path.join(HOME, '.claude/scripts/rotate-logs.sh'), ['--quiet']);
+    fireBackground(path.join(HOME, '.claude/scripts/gemini-refresh-model-cache.sh'), ['--quiet']);
+    try {
+      fs.writeFileSync(MARKER, new Date().toISOString() + '\n');
+    } catch (err) {
+      logEvent(HOOK, 'marker', 'error', { error: err.message });
     }
-    process.stdout.write('{}');
-    process.exit(0);
-  });
+  }
+
+  process.stdout.write('{}');
+  process.exit(0);
 }
 
-main();
+main().catch(() => { process.stdout.write('{}'); process.exit(0); });

@@ -1,0 +1,10 @@
+{
+  "name": "llm-orchestrator-status",
+  "version": "1.0.0",
+  "description": "Multi-LLM orchestration + statusline add-on for Claude Code",
+  "private": true,
+  "scripts": {
+    "test": "node --test && bash test/shell-tests.sh"
+  },
+  "license": "MIT"
+}

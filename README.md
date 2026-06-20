@@ -38,16 +38,20 @@ The statusline degrades gracefully — if `codex` or `gemini` isn't installed, t
 Quickest path:
 
 ```bash
-git clone https://github.com/rhan1/LLM-orchestrator-status.git
+git clone https://github.com/ndlomoro/LLM-orchestrator-status.git
 cd LLM-orchestrator-status
 ./install.sh
 ```
 
 The installer:
 1. Prompts once per optional component — accept the default (Y) to match the author's setup, or decline to skip. Pass `--all` to skip prompts and install everything, or `--minimal` to install only the statusline.
-2. Backs up any existing `~/.claude/statusline.sh`, `~/.claude/scripts/`, `~/.claude/commands/`, and `~/.claude/hooks/` targets to `~/.claude/backups/pre-install-<ts>/`
+2. Backs up any existing `~/.claude/statusline.sh`, `~/.claude/scripts/`, `~/.claude/commands/`, `~/.claude/hooks/`, `~/.claude/settings.json`, and `~/.claude/orchestrator-models.json` targets to `~/.claude/backups/pre-install-<ts>/`
 3. Symlinks this repo's files into `~/.claude/` (so `git pull` upgrades everything)
-4. Prints the settings.json snippet for only the components you installed
+4. Always writes a valid `~/.claude/orchestrator-models.json` (auto-detecting Codex/Gemini)
+5. **Merges** the statusLine + hook registrations into `~/.claude/settings.json` with `jq` (idempotent, preserves your other settings and hooks). Pass `--dry-run` to preview the merge without writing.
+6. Runs the install doctor (`scripts/check-install.sh`) to confirm everything is actually wired up
+
+> **Upgrading from an older install:** symlinks only auto-upgrade files that were *already* symlinked. After pulling new features (e.g. the RuFlo routing hook or the model registry), **re-run `./install.sh`** so the new files get symlinked and registered. Run `/check-orchestrator` any time to confirm the live install matches this repo.
 
 **Manual install** — if you'd rather see what's going on:
 
@@ -73,6 +77,8 @@ Once installed and the settings.json snippet is merged, these are available via 
 | `/dispatch-gemini <task>` | Shortcut for `/dispatch gemini` — Gemini for long-context (>150k tokens), multi-modal, parallel-batch |
 | `/budget-check <plan>` | Pre-flight: does this plan fit in the remaining 5h window? Returns ✅ / ⚠️ / ❌ with concrete options |
 | `/execute-at-reset <plan>` | Schedule a plan to auto-execute ~1 min after the next 5h reset (via Claude Code's `CronCreate`) |
+| `/check-orchestrator` | Run the install doctor: verifies hooks are registered, the registry exists, and symlinks point at the right repo. Run this first if "automatic" behavior isn't happening. |
+| `/why-routed` | Explain the most recent RuFlo routing decision — requested vs chosen model, confidence, and the keywords that drove it. |
 
 ## Hooks
 
@@ -86,11 +92,13 @@ Once installed and the settings.json snippet is merged, these are available via 
 
 `hooks/ruflo-model-enforcer.js` fires on every `Agent` tool call and rewrites the `model` parameter to the cheapest tier that fits the task. It uses keyword heuristics — no external CLI, no network calls, no LLM inference. The whole thing is ~120 lines of Node.js with no dependencies.
 
-**How it works:** the hook scores the agent's `description` field against three keyword lists (haiku / sonnet / opus). Longer descriptions get a small complexity boost toward opus. When the winning tier beats a 0.5 confidence threshold, the hook either confirms the chosen model (AGREE) or swaps it (REWRITE). Below threshold it passes through without touching anything.
+**How it works:** the routing logic lives in a pure, tested module, `hooks/lib/classifier.js`. It scores the agent's `description` field against three keyword lists (haiku / sonnet / opus) using **word-boundary matching** (so `add` doesn't fire inside `address`). The winning tier must beat a 0.5 confidence floor. The hook then AGREEs (model already right), REWRITEs (swap the model), or PASSES THROUGH. A **downgrade guard** protects you from misroutes: demoting from the caller's requested tier (e.g. opus → sonnet) requires ≥0.7 confidence **and** ≥2 keyword hits — a single weak signal can't strand a hard task on a weak model. Description length is only a tiebreaker between otherwise-equal tiers, not a vote toward opus.
 
-**Writes:** `~/.claude/hooks/ruflo-last-route.txt` — a one-line record of the last routing decision, consumed by the statusline. `~/.claude/hooks/ruflo-enforcer.log` — append-only log of every firing.
+**Writes:** `~/.claude/hooks/ruflo-last-route.txt` — a JSON record of the last routing decision (read by `/why-routed`). `~/.claude/hooks/orchestrator.log` — the unified, structured log every hook appends to (`timestamp | hook | event | outcome`). `tail -f` it to watch routing live.
 
-**Tuning:** the keyword lists are at the top of `hooks/ruflo-model-enforcer.js` in a `KEYWORDS` object. Add or remove terms to match your own usage patterns. The length thresholds (200 / 400 chars) are also in the same block.
+**Inspect a decision:** run `/why-routed` to see why the last Agent call was routed the way it was.
+
+**Tuning:** the keyword lists and thresholds (confidence floors, downgrade gate, length tiebreaker) are all at the top of `hooks/lib/classifier.js`. Edit them, then `node --test` to confirm the golden-table tests still pass.
 
 The installer prompts before installing this hook. To add it later, copy or symlink `hooks/ruflo-model-enforcer.js` to `~/.claude/hooks/` and add the `PreToolUse` block from `examples/settings.json`.
 
@@ -107,6 +115,9 @@ Environment variables (set in your shell profile):
 | `CODEX_DISPATCH_CAP_5H` | `50` | Messages-per-5h cap used for the Codex usage bar. ChatGPT Plus is typically 20–100 on GPT-5; pick the midpoint or tune to your actual plan. |
 | `GEMINI_DISPATCH_CAP_5H` | `100` | Same idea for Gemini. Free tier has lower effective caps — tune down if you see the bar peg at 100%. |
 | `GEMINI_DISPATCH_MODEL` | `gemini-3.1-pro-preview` | The model the Gemini dispatch wrapper forces via `-m`. If you don't have Pro, set this to `gemini-2.0-flash` or another model your account can access. |
+| `ORCH_PRICE_OPUS` / `ORCH_PRICE_SONNET` / `ORCH_PRICE_HAIKU` | `15.00` / `3.00` / `0.80` | Per-1M-input-token list price used for the statusline's cache-savings figure. Override to keep the number accurate as pricing changes. |
+| `CODEX_BYPASS_SANDBOX` | `0` | Set to `1` to run `/dispatch-codex` with `--dangerously-bypass-approvals-and-sandbox`. Off by default — Codex runs with its normal approvals/sandbox unless you opt in. |
+| `RUFLO_DEBUG` / `ORCHESTRATOR_DEBUG` | unset | Set to `1` to make hooks print otherwise-swallowed errors to stderr (visible in the hook transcript). Every hook outcome is also logged to `~/.claude/hooks/orchestrator.log` regardless. |
 
 To change the statusline colors, the gradient is defined in `pct_color()` near the top — green → yellow → red by default.
 
@@ -227,6 +238,30 @@ Codex and Gemini have rough quality parity on code generation. The bottleneck is
 - **Multi-modal Gemini dispatches** must stage attachments inside the project directory (or `~/.gemini/tmp/<project>/`). Files outside those paths silently fail, and Gemini may hallucinate from the prompt description. Add `.gemini-tmp/` to your project's `.gitignore` if you go this route.
 - **Rate-limit resets are rolling, not scheduled.** Claude Code's `resets_at` is an approximation; the statusline advances it by the window size if it's stale, so your countdown won't lie even when the source timestamp has drifted.
 - **The budget-check heuristics** (~2M tokens per 5h, ~8k per small edit, etc.) are eyeballed — tune them for your own plan tier by editing `commands/budget-check.md`.
+
+## Diagnostics
+
+If automatic behavior (model routing, budget advisories) isn't happening, the cause is almost always a wiring gap, not a logic bug. Run the doctor:
+
+```bash
+~/.claude/scripts/check-install.sh    # or: /check-orchestrator
+```
+
+It checks, in order: symlinks resolve **and point at this same repo** (catches a stale second clone), every installed hook is actually registered in `settings.json` (an unregistered hook never fires — the usual culprit), the model registry exists and is schema-valid, and the statusline's `.session-state.json` is fresh. Each failure prints a specific fix. Re-running `./install.sh` repairs most of them; restart Claude Code afterward so new hook registrations load.
+
+## Development
+
+```bash
+npm test            # node --test (classifier + hook contract) && bash test/shell-tests.sh
+node --test         # JS unit + hook-contract tests only
+bash test/shell-tests.sh   # dispatcher (incl. injection rejection) + install self-check
+```
+
+CI (`.github/workflows/ci.yml`) runs both suites plus shell/python syntax checks on every PR. Test layout:
+
+- `test/classifier.test.js` — golden table for `hooks/lib/classifier.js` (tier mapping, substring traps, downgrade guard).
+- `test/hook-contract.test.js` — spawns each hook and asserts the exact stdout shape against Claude Code's hook contract.
+- `test/shell-tests.sh` — runs `llm-dispatch.sh` against a stub CLI (schema, exit-code passthrough, **injection rejection**) and runs `install.sh --all` into a temp `HOME`, asserting the doctor passes.
 
 ## License
 

@@ -245,13 +245,15 @@ if [ "$input_total" -gt 0 ] && [ "$cache_read" -gt 0 ]; then
   elif [ "$cache_pct" -ge 40 ]; then cache_color="${YELLOW}"
   else cache_color="${DIM}${WHITE}"
   fi
-  # Savings: cache reads are ~90% cheaper than full input. Price by model tier:
-  # Opus $15/1M input, Sonnet $3/1M, Haiku $0.80/1M → savings = cache * price * 0.9
+  # Savings: cache reads are ~90% cheaper than full input. Price by model tier.
+  # Defaults are per-1M-input-token list prices; override per tier via env vars
+  # (ORCH_PRICE_OPUS / ORCH_PRICE_SONNET / ORCH_PRICE_HAIKU) so the figure stays
+  # accurate as Anthropic adjusts pricing without editing this script.
   case "$model_name" in
-    *[Oo]pus*)   in_price=15.00 ;;
-    *[Ss]onnet*) in_price=3.00  ;;
-    *[Hh]aiku*)  in_price=0.80  ;;
-    *)           in_price=3.00  ;;
+    *[Oo]pus*)   in_price="${ORCH_PRICE_OPUS:-15.00}" ;;
+    *[Ss]onnet*) in_price="${ORCH_PRICE_SONNET:-3.00}" ;;
+    *[Hh]aiku*)  in_price="${ORCH_PRICE_HAIKU:-0.80}" ;;
+    *)           in_price="${ORCH_PRICE_SONNET:-3.00}" ;;
   esac
   saved=$(awk "BEGIN{printf \"%.2f\", ($cache_read/1000000)*$in_price*0.9}")
   cache_part="${DIM}cache:${RESET}${cache_color}${cache_pct}%${RESET} ${DIM}(saved \$${saved})${RESET}"

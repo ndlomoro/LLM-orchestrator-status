@@ -15,6 +15,10 @@
 
 set -uo pipefail
 
+# Resolve our own real location (works through symlinks) to find lib/ helpers.
+SELF="$(realpath "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+LIB_DIR="$(dirname "$SELF")/lib"
+
 MODEL_ID="${1:-}"
 PROMPT_FILE="${2:-}"
 TASK_NAME="${3:-$(basename "${PROMPT_FILE:-dispatch}" | sed 's/\.[^.]*$//')}"
@@ -41,6 +45,15 @@ fi
 if ! jq empty "$REGISTRY" 2>/dev/null; then
   echo "error: $REGISTRY is not valid JSON" >&2
   exit 1
+fi
+
+# Validate the registry schema (required fields, unique ids) and that this
+# model exists. Fails loud rather than silently writing to a wrong path.
+if [ -f "$LIB_DIR/validate-registry.py" ]; then
+  if ! python3 "$LIB_DIR/validate-registry.py" "$REGISTRY" --id "$MODEL_ID" >/dev/null; then
+    echo "error: registry validation failed for model '$MODEL_ID' (see above)" >&2
+    exit 1
+  fi
 fi
 
 # Look up the model entry
@@ -79,13 +92,31 @@ LOG_FILE="$LOG_DIR/llm-dispatch-${MODEL_ID}-${TS_FILE}.log"
 # Build a temp output file path (some CLIs need --output-last-message style flag)
 OUTPUT_FILE="$(mktemp /tmp/llm-dispatch-output-XXXXXX)"
 
-# Substitute template placeholders
-RESOLVED_ARGS="${ARGS_TEMPLATE//\{prompt_file\}/$PROMPT_FILE}"
-RESOLVED_ARGS="${RESOLVED_ARGS//\{output_file\}/$OUTPUT_FILE}"
+# Resolve the args template into a SAFE argv array — no `eval`. The helper
+# tokenizes without shell expansion, substitutes only {prompt_file},
+# {output_file}, {prompt_text}, and rejects any shell metacharacters.
+if [ ! -f "$LIB_DIR/resolve-args.py" ]; then
+  echo "error: missing helper $LIB_DIR/resolve-args.py — reinstall via ./install.sh" >&2
+  rm -f "$OUTPUT_FILE"
+  exit 1
+fi
+
+ARGV_FILE="$(mktemp /tmp/llm-dispatch-argv-XXXXXX)"
+if ! PROMPT_FILE="$PROMPT_FILE" OUTPUT_FILE="$OUTPUT_FILE" \
+       python3 "$LIB_DIR/resolve-args.py" "$ARGS_TEMPLATE" > "$ARGV_FILE"; then
+  echo "error: invalid args_template for model '$MODEL_ID' (see above)" >&2
+  rm -f "$OUTPUT_FILE" "$ARGV_FILE"
+  exit 1
+fi
+
+# Read NUL-separated argv into an array (handles spaces/newlines in tokens).
+ARGV=()
+while IFS= read -r -d '' tok; do ARGV+=("$tok"); done < "$ARGV_FILE"
+rm -f "$ARGV_FILE"
 
 {
   echo "── llm-dispatch ($MODEL_ID): $TASK_NAME @ $TS_FILE ──"
-  echo "command:     $MODEL_COMMAND $RESOLVED_ARGS"
+  printf 'command:     '; printf '%q ' "$MODEL_COMMAND" "${ARGV[@]}"; echo ""
   echo "prompt_file: $PROMPT_FILE"
   echo "last_file:   $LAST_FILE"
   echo ""
@@ -93,8 +124,8 @@ RESOLVED_ARGS="${RESOLVED_ARGS//\{output_file\}/$OUTPUT_FILE}"
 
 START_EPOCH="$(date +%s)"
 
-# Use eval to correctly handle quoted args in the template
-eval "$MODEL_COMMAND $RESOLVED_ARGS" 2>&1 | tee -a "$LOG_FILE"
+# Execute with an explicit argv array — no shell re-interpretation.
+"$MODEL_COMMAND" "${ARGV[@]}" 2>&1 | tee -a "$LOG_FILE"
 EXIT_CODE="${PIPESTATUS[0]}"
 
 END_EPOCH="$(date +%s)"

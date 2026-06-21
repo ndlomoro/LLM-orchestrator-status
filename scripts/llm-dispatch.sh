@@ -124,8 +124,10 @@ rm -f "$ARGV_FILE"
 
 START_EPOCH="$(date +%s)"
 
-# Execute with an explicit argv array — no shell re-interpretation.
-"$MODEL_COMMAND" "${ARGV[@]}" 2>&1 | tee -a "$LOG_FILE"
+# Execute with an explicit argv array — no shell re-interpretation. stdin is
+# redirected from /dev/null so non-interactive agent CLIs (codex exec, gemini,
+# copilot, agy, hermes) don't block waiting on stdin or interactive prompts.
+"$MODEL_COMMAND" "${ARGV[@]}" </dev/null 2>&1 | tee -a "$LOG_FILE"
 EXIT_CODE="${PIPESTATUS[0]}"
 
 END_EPOCH="$(date +%s)"

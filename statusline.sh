@@ -24,38 +24,57 @@ echo "$input" | jq --arg ts "$(date -u +%s)" '{
 }' > "$SESSION_STATE" 2>/dev/null || true
 
 # ── Colors (truecolor — bypasses terminal theme remapping) ────────────────────
+# Palette v2 — "instrument accent": steel base, a single icy-blue accent for
+# live values, and a desaturated status trio (Palantir-leaning). Legacy variable
+# names are retained but recolored in place, so the assembly section below needs
+# no renames; semantic aliases (FORE/STEEL/MUTED/ACCENT/GOOD/WARN/CRIT) are added
+# for the rows that adopt the new hierarchy explicitly.
 RESET='\033[0m'
 DIM='\033[2m'
 BOLD='\033[1m'
-GRAY='\033[38;2;110;120;130m'
-WHITE='\033[38;2;230;230;230m'
-CYAN='\033[38;2;100;210;230m'
-GREEN='\033[38;2;80;220;120m'
-YELLOW='\033[38;2;240;200;80m'
-RED='\033[38;2;230;90;90m'
-ORANGE='\033[38;2;230;150;60m'
-SILVER='\033[38;2;200;210;220m'
-CODEX_GREEN='\033[38;2;16;163;127m'
-GEMINI_PURPLE='\033[38;2;156;93;247m'
 
-SEP="${GRAY} | ${RESET}"
+# Semantic roles
+FORE='\033[38;2;185;195;205m'    # primary readable text
+STEEL='\033[38;2;130;145;160m'   # numeric values / secondary data
+MUTED='\033[38;2;90;100;110m'    # labels, separators, structural chrome
+ACCENT='\033[38;2;80;175;220m'   # icy blue — live/hot values ONLY
+GOOD='\033[38;2;70;185;130m'
+WARN='\033[38;2;195;170;80m'
+CRIT='\033[38;2;210;80;80m'
+GAUGE='\033[38;2;120;140;158m'   # monochrome gauge fill (steel-blue) — calm default
+TRACK='\033[38;2;55;62;70m'      # gauge empty track — recedes into the ground
+
+# Legacy names recolored to the v2 palette so existing references adopt it.
+GRAY="$MUTED"
+WHITE="$STEEL"
+CYAN="$ACCENT"
+GREEN="$GOOD"
+YELLOW="$WARN"
+RED="$CRIT"
+SILVER="$FORE"
+ORANGE='\033[38;2;200;130;60m'        # desaturated amber — model identity
+CODEX_GREEN='\033[38;2;16;163;127m'   # brand
+GEMINI_PURPLE='\033[38;2;140;80;225m' # desaturated brand
+
+RULE='\033[38;2;64;72;82m'       # hairline separator — recedes into the ground
+SEP="${RULE}  │  ${RESET}"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 pct_color() {
   local p=$1
   [ "$p" -lt 0 ] && p=0
   [ "$p" -gt 100 ] && p=100
-  # Smooth RGB gradient: green (80,220,120) → yellow (240,200,80) → red (230,90,90)
+  # Smooth RGB gradient: good (70,185,130) → warn (195,170,80) → crit (210,80,80)
   local r g b
   if [ "$p" -le 50 ]; then
-    r=$(awk "BEGIN{printf \"%d\", 80  + ($p/50)*(240-80)  + 0.5}")
-    g=$(awk "BEGIN{printf \"%d\", 220 + ($p/50)*(200-220) + 0.5}")
-    b=$(awk "BEGIN{printf \"%d\", 120 + ($p/50)*(80-120)  + 0.5}")
+    r=$(awk "BEGIN{printf \"%d\", 70  + ($p/50)*(195-70)  + 0.5}")
+    g=$(awk "BEGIN{printf \"%d\", 185 + ($p/50)*(170-185) + 0.5}")
+    b=$(awk "BEGIN{printf \"%d\", 130 + ($p/50)*(80-130)  + 0.5}")
   else
     local x=$((p - 50))
-    r=$(awk "BEGIN{printf \"%d\", 240 + ($x/50)*(230-240) + 0.5}")
-    g=$(awk "BEGIN{printf \"%d\", 200 + ($x/50)*(90-200)  + 0.5}")
-    b=$(awk "BEGIN{printf \"%d\", 80  + ($x/50)*(90-80)   + 0.5}")
+    r=$(awk "BEGIN{printf \"%d\", 195 + ($x/50)*(210-195) + 0.5}")
+    g=$(awk "BEGIN{printf \"%d\", 170 + ($x/50)*(80-170)  + 0.5}")
+    b=$(awk "BEGIN{printf \"%d\", 80  + ($x/50)*(80-80)   + 0.5}")
   fi
   echo "\033[38;2;${r};${g};${b}m"
 }
@@ -63,29 +82,25 @@ pct_color() {
 # make_bar <percent 0-100> [width=10] — gradient bar with 1/8th resolution
 make_bar() {
   local pct=$1
-  local width=${2:-10}
-  local max_eighths=$((width * 8))
-  local total_eighths
-  total_eighths=$(awk "BEGIN{printf \"%d\", ($pct/100)*$max_eighths + 0.5}")
-  [ "$total_eighths" -lt 0 ] && total_eighths=0
-  [ "$total_eighths" -gt "$max_eighths" ] && total_eighths=$max_eighths
-  [ "$pct" -gt 0 ] && [ "$total_eighths" -eq 0 ] && total_eighths=1
+  local width=${2:-8}
+  local filled
+  filled=$(awk "BEGIN{printf \"%d\", ($pct/100)*$width + 0.5}")
+  [ "$filled" -lt 0 ] && filled=0
+  [ "$filled" -gt "$width" ] && filled=$width
+  [ "$pct" -gt 0 ] && [ "$filled" -eq 0 ] && filled=1
+  local empty=$((width - filled))
 
-  local full=$((total_eighths / 8))
-  local rem=$((total_eighths % 8))
-  local empty=$((width - full))
-  [ "$rem" -gt 0 ] && empty=$((empty - 1))
+  # Monochrome by default; escalate to warn/crit ONLY when genuinely high, so a
+  # normal row stays calm. A thin instrument line — a heavy rule fills, a light
+  # rule is the track — not a chunky block. The % label carries exact precision.
+  local color="$GAUGE"
+  [ "$pct" -ge 70 ] && color="$WARN"
+  [ "$pct" -ge 90 ] && color="$CRIT"
 
-  local partials=("" "▏" "▎" "▍" "▌" "▋" "▊" "▉")
-  local color
-  color=$(pct_color "$pct")
-
-  local bar=""
-  local i
-  for ((i=0; i<full; i++));  do bar+="█"; done
-  [ "$rem" -gt 0 ] && bar+="${partials[$rem]}"
-  for ((i=0; i<empty; i++)); do bar+="░"; done
-  printf "${GRAY}[${color}%s${GRAY}]${RESET}" "$bar"
+  local fbar="" tbar="" i
+  for ((i=0; i<filled; i++)); do fbar+="━"; done
+  for ((i=0; i<empty; i++));  do tbar+="─"; done
+  printf "${color}%s${TRACK}%s${RESET}" "$fbar" "$tbar"
 }
 
 # Format time until a reset target as e.g. "1h 49m". Accepts either a Unix
@@ -171,10 +186,10 @@ model_part="${ORANGE}${BOLD}${model_name}${RESET}"
 # ── Context usage + bar (+ auto-compact warning at 80%) ───────────────────────
 ctx_pct=$(echo "$input" | jq -r '.context_window.used_percentage // 0')
 ctx_int=$(printf '%.0f' "$ctx_pct")
-ctx_bar=$(make_bar "$ctx_int" 10)
+ctx_bar=$(make_bar "$ctx_int" 8)
 ctx_color=$(pct_color "$ctx_int")
 if [ "$ctx_int" -ge 80 ]; then
-  ctx_part="${ctx_bar} ${ctx_color}${ctx_int}%${RESET} ${RED}${BOLD}⚠${RESET}"
+  ctx_part="${ctx_bar} ${WHITE}${ctx_int}%${RESET} ${RED}${BOLD}⚠${RESET}"
 else
   ctx_part="${ctx_bar} ${WHITE}${ctx_int}%${RESET}"
 fi
@@ -183,17 +198,17 @@ fi
 five_pct=$(echo "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty')
 if [ -n "$five_pct" ]; then
   five_int=$(printf '%.0f' "$five_pct")
-  five_bar=$(make_bar "$five_int" 10)
+  five_bar=$(make_bar "$five_int" 8)
   five_color=$(pct_color "$five_int")
   five_reset=$(echo "$input" | jq -r '.rate_limits.five_hour.resets_at // empty')
   five_eta=$(time_until "$five_reset" 18000)
-  five_part="${five_bar} ${DIM}5h:${RESET}${five_color}${five_int}%${RESET}"
+  five_part="${DIM}5h${RESET} ${five_bar} ${WHITE}${five_int}%${RESET}"
   if [ -n "$five_eta" ]; then
     five_clock=$(reset_clock "$five_reset" 18000)
     if [ -n "$five_clock" ]; then
-      five_part="${five_part} ${DIM}(${five_eta} - ${five_clock})${RESET}"
+      five_part="${five_part} ${CYAN}${five_eta} → ${five_clock}${RESET}"
     else
-      five_part="${five_part} ${DIM}(${five_eta})${RESET}"
+      five_part="${five_part} ${CYAN}${five_eta}${RESET}"
     fi
   fi
 else
@@ -208,7 +223,7 @@ seven_pct=$(echo "$input" | jq -r '
 ')
 if [ -n "$seven_pct" ]; then
   seven_int=$(printf '%.0f' "$seven_pct")
-  seven_bar=$(make_bar "$seven_int" 10)
+  seven_bar=$(make_bar "$seven_int" 8)
   seven_color=$(pct_color "$seven_int")
   seven_reset=$(echo "$input" | jq -r '
     .rate_limits.weekly.resets_at //
@@ -216,13 +231,13 @@ if [ -n "$seven_pct" ]; then
     empty
   ')
   seven_eta=$(time_until "$seven_reset" 604800)
-  seven_part="${seven_bar} ${DIM}7d:${RESET}${seven_color}${seven_int}%${RESET}"
+  seven_part="${DIM}7d${RESET} ${seven_bar} ${WHITE}${seven_int}%${RESET}"
   if [ -n "$seven_eta" ]; then
     seven_clock=$(reset_clock "$seven_reset" 604800)
     if [ -n "$seven_clock" ]; then
-      seven_part="${seven_part} ${DIM}(${seven_eta} - ${seven_clock})${RESET}"
+      seven_part="${seven_part} ${DIM}${seven_eta} → ${seven_clock}${RESET}"
     else
-      seven_part="${seven_part} ${DIM}(${seven_eta})${RESET}"
+      seven_part="${seven_part} ${DIM}${seven_eta}${RESET}"
     fi
   fi
 else
@@ -256,13 +271,13 @@ if [ "$input_total" -gt 0 ] && [ "$cache_read" -gt 0 ]; then
     *)           in_price="${ORCH_PRICE_SONNET:-3.00}" ;;
   esac
   saved=$(awk "BEGIN{printf \"%.2f\", ($cache_read/1000000)*$in_price*0.9}")
-  cache_part="${DIM}cache:${RESET}${cache_color}${cache_pct}%${RESET} ${DIM}(saved \$${saved})${RESET}"
+  cache_part="${DIM}cache${RESET} ${cache_color}${cache_pct}%${RESET}"
 fi
 
 # ── Cost ──────────────────────────────────────────────────────────────────────
 cost_usd=$(echo "$input" | jq -r '.cost.total_cost_usd // 0')
 cost=$(awk "BEGIN{printf \"%.2f\", $cost_usd}")
-cost_part="${DIM}\$${cost}${RESET}"
+cost_part="${WHITE}\$${cost}${RESET}"
 
 # ── Session elapsed minutes ───────────────────────────────────────────────────
 elapsed_ms=$(echo "$input" | jq -r '
@@ -272,7 +287,7 @@ elapsed_ms=$(echo "$input" | jq -r '
   0
 ')
 elapsed_min=$(awk "BEGIN{printf \"%d\", $elapsed_ms/60000}")
-elapsed_part="${DIM}${elapsed_min}m${RESET}"
+elapsed_part="${WHITE}${elapsed_min}m${RESET}"
 
 # ── Git branch (with dirty flag) or project basename fallback ─────────────────
 cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // ""')
@@ -357,13 +372,33 @@ if [ -n "$cwd" ]; then
 fi
 
 # ── Assemble ──────────────────────────────────────────────────────────────────
-out="${model_part}${SEP}${ctx_part}"
-[ -n "$five_part" ]  && out="${out}${SEP}${five_part}"
-[ -n "$seven_part" ] && out="${out}${SEP}${seven_part}"
-[ -n "$cache_part" ] && out="${out}${SEP}${cache_part}"
-out="${out}${SEP}${cost_part}"
-out="${out}${SEP}${elapsed_part}"
-[ -n "$loc_part" ]   && out="${out}${SEP}${loc_part}"
+# Visible width of a string after stripping ANSI SGR codes (counts UTF-8 chars =
+# display columns for our glyphs). Used to pad each row's leading label so every
+# row shares the same first-separator column — i.e. the rows line up.
+visible_width() {
+  local interpreted clean
+  interpreted=$(printf '%b' "$1")
+  clean=$(printf '%s' "$interpreted" | sed $'s/\033\\[[0-9;]*m//g')
+  printf '%s' "$clean" | LC_ALL=en_US.UTF-8 wc -m | tr -d '[:space:]'
+}
+
+# Humanize a byte/token count: 1234567 -> 1.2M, 12345 -> 12.3k, 42 -> 42.
+human_num() {
+  local n=$1
+  if   [ "$n" -ge 1000000 ]; then awk "BEGIN{printf \"%.1fM\", $n/1000000}"
+  elif [ "$n" -ge 1000 ];    then awk "BEGIN{printf \"%.1fk\", $n/1000}"
+  else printf '%s' "$n"
+  fi
+}
+
+# Row 1 split into an alignable lead (model identity) and the rest of the row.
+row1_lead="${model_part}"
+row1_rest="${SEP}${ctx_part}"
+[ -n "$five_part" ]  && row1_rest="${row1_rest}${SEP}${five_part}"
+[ -n "$seven_part" ] && row1_rest="${row1_rest}${SEP}${seven_part}"
+[ -n "$cache_part" ] && row1_rest="${row1_rest}${SEP}${cache_part}"
+row1_rest="${row1_rest}${SEP}${cost_part}  ${elapsed_part}"
+[ -n "$loc_part" ]   && row1_rest="${row1_rest}${SEP}${loc_part}"
 
 # ── Dispatch rows (rows 2–N) ──────────────────────────────────────────────────
 #
@@ -388,13 +423,16 @@ if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
   # ── REGISTRY PATH ────────────────────────────────────────────────────────
   # Read all model IDs into a newline-separated list (Bash 3.2 compat — no
   # associative arrays; query each field individually per model index).
+  # Rows accumulate as (lead,rest) pairs so we can pad leads to a shared width.
+  lead_arr=( "$row1_lead" )
+  rest_arr=( "$row1_rest" )
   model_ids="$(jq -r '.models[].id' "$REGISTRY" 2>/dev/null)"
   row_count=0
   now_sec=$(date -u +%s)
 
   while IFS= read -r mid; do
     [ -z "$mid" ] && continue
-    [ "$row_count" -ge 5 ] && break
+    [ "$row_count" -ge 8 ] && break
 
     # Per-model fields
     m_command="$(jq -r --arg id "$mid" '.models[] | select(.id==$id) | .command' "$REGISTRY" 2>/dev/null)"
@@ -403,6 +441,7 @@ if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
     m_cap="$(jq -r --arg id "$mid"    '.models[] | select(.id==$id) | .rate_limit_5h // ""' "$REGISTRY" 2>/dev/null)"
     m_color_hex="$(jq -r --arg id "$mid" '.models[] | select(.id==$id) | .color // ""' "$REGISTRY" 2>/dev/null)"
     m_last_raw="$(jq -r --arg id "$mid"  '.models[] | select(.id==$id) | .last_file' "$REGISTRY" 2>/dev/null)"
+    m_probe="$(jq -r --arg id "$mid"     '.models[] | select(.id==$id) | .usage_probe // ""' "$REGISTRY" 2>/dev/null)"
 
     # Skip if CLI not on PATH
     command -v "$m_command" >/dev/null 2>&1 || continue
@@ -422,34 +461,110 @@ if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
       fi
     fi
 
-    # Label: display_name + optional model_label
-    m_part="${m_ansi}${BOLD}${m_display}${RESET}"
+    # Lead (alignable): prefix + display_name + optional model_label
+    m_lead="${MUTED}  ╰  ${RESET}${m_ansi}${BOLD}${m_display}${RESET}"
     if [ -n "$m_label" ] && [ "$m_label" != "null" ]; then
-      m_part="${m_part} ${DIM}·${RESET} ${DIM}${m_label}${RESET}"
+      m_lead="${m_lead} ${MUTED}${m_label}${RESET}"
     fi
+    m_rest=""
 
-    # 5h dispatch bar — log file prefix is llm-dispatch-<id>- for generic,
-    # or <id>- for the legacy codex/gemini scripts. Count both.
-    dispatches_5h=0
-    cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
-    if [ -n "$cutoff_5h" ] && [ -d "$HOME/.claude/logs" ]; then
-      for f in "$HOME/.claude/logs/${mid}"-*.log \
-               "$HOME/.claude/logs/llm-dispatch-${mid}"-*.log; do
-        [ -f "$f" ] || continue
-        fm=$(stat -f "%m" "$f" 2>/dev/null)
-        [ -n "$fm" ] && [ "$fm" -ge "$cutoff_5h" ] && dispatches_5h=$((dispatches_5h+1))
-      done
-    fi
-
-    if [ -n "$m_cap" ] && [ "$m_cap" != "null" ] && [ "$m_cap" -gt 0 ] 2>/dev/null; then
-      d_pct=$(awk "BEGIN{printf \"%d\", ($dispatches_5h/$m_cap)*100 + 0.5}")
-      [ "$d_pct" -gt 100 ] && d_pct=100
-      d_bar=$(make_bar "$d_pct" 6)
-      d_color=$(pct_color "$d_pct")
-      m_part="${m_part}${SEP}${d_bar} ${d_color}${dispatches_5h}${RESET}${DIM}/~${m_cap} (5h)${RESET}"
-    else
-      m_part="${m_part}${SEP}${DIM}${dispatches_5h} dispatches (5h)${RESET}"
-    fi
+    # ── Usage segment — real data per provider, selected by usage_probe ──────
+    #   codex_sessions  : true rate-limit % + reset, parsed from Codex's own
+    #                     session rollouts (~/.codex/sessions/.../rollout-*.jsonl)
+    #   volume          : real bytes (≈chars) consumed in the last 5h from logs
+    #   hermes_insights : real token total via a periodically-refreshed cache
+    #                     (`hermes insights` is ~30s, far too slow to run live)
+    #   (unset)         : legacy dispatch-count vs the registry's soft cap
+    case "$m_probe" in
+      codex_sessions)
+        c_newest=$(ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -1)
+        c_pct=""; c_reset=""; c_win=""
+        if [ -n "$c_newest" ]; then
+          c_line=$(tail -n 400 "$c_newest" 2>/dev/null | grep '"rate_limits"' | tail -1)
+          if [ -n "$c_line" ]; then
+            c_pct=$(printf '%s' "$c_line"   | jq -r '.payload.rate_limits.primary.used_percent  // empty' 2>/dev/null)
+            c_reset=$(printf '%s' "$c_line" | jq -r '.payload.rate_limits.primary.resets_at      // empty' 2>/dev/null)
+            c_win=$(printf '%s' "$c_line"   | jq -r '.payload.rate_limits.primary.window_minutes // empty' 2>/dev/null)
+          fi
+        fi
+        if [ -n "$c_pct" ]; then
+          c_int=$(printf '%.0f' "$c_pct")
+          c_bar=$(make_bar "$c_int" 8)
+          c_wl=""
+          if   [ -n "$c_win" ] && [ "$c_win" -ge 1440 ] 2>/dev/null; then c_wl="$((c_win/1440))d"
+          elif [ -n "$c_win" ] && [ "$c_win" -ge 60 ]   2>/dev/null; then c_wl="$((c_win/60))h"
+          elif [ -n "$c_win" ] && [ "$c_win" -gt 0 ]    2>/dev/null; then c_wl="${c_win}m"
+          fi
+          m_rest="${m_rest}${SEP}"
+          [ -n "$c_wl" ] && m_rest="${m_rest}${DIM}${c_wl}${RESET} "
+          m_rest="${m_rest}${c_bar} ${WHITE}${c_int}%${RESET}"
+          if [ -n "$c_reset" ]; then
+            c_win_sec=0; [ -n "$c_win" ] && c_win_sec=$((c_win*60))
+            c_eta=$(time_until "$c_reset" "$c_win_sec")
+            [ -n "$c_eta" ] && m_rest="${m_rest} ${CYAN}${c_eta}${RESET}"
+          fi
+        else
+          m_rest="${m_rest}${SEP}${DIM}no usage data${RESET}"
+        fi
+        ;;
+      volume)
+        vol_5h=0
+        cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
+        if [ -n "$cutoff_5h" ] && [ -d "$HOME/.claude/logs" ]; then
+          for f in "$HOME/.claude/logs/${mid}"-*.log \
+                   "$HOME/.claude/logs/llm-dispatch-${mid}"-*.log; do
+            [ -f "$f" ] || continue
+            fm=$(stat -f "%m" "$f" 2>/dev/null)
+            if [ -n "$fm" ] && [ "$fm" -ge "$cutoff_5h" ]; then
+              c=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+              [ -n "$c" ] && vol_5h=$((vol_5h + c))
+            fi
+          done
+        fi
+        m_rest="${m_rest}${SEP}${WHITE}$(human_num "$vol_5h")${RESET}${MUTED} chars (5h)${RESET}"
+        ;;
+      hermes_insights)
+        h_cache="$HOME/.claude/hermes-usage-cache"
+        h_refresh="$HOME/.claude/scripts/hermes-usage-refresh.sh"
+        h_age=99999
+        if [ -f "$h_cache" ]; then
+          h_mtime=$(stat -f %m "$h_cache" 2>/dev/null || echo 0)
+          h_age=$(( $(date +%s) - h_mtime ))
+        fi
+        # Lazy background refresh when stale (>30 min) — never blocks the render.
+        if [ -x "$h_refresh" ] && { [ ! -f "$h_cache" ] || [ "$h_age" -gt 1800 ]; }; then
+          "$h_refresh" >/dev/null 2>&1 &
+        fi
+        h_toks=""; h_wl=""
+        [ -f "$h_cache" ] && IFS='|' read -r h_toks h_wl < "$h_cache"
+        if [ -n "$h_toks" ] && [ "$h_toks" -gt 0 ] 2>/dev/null; then
+          [ -z "$h_wl" ] && h_wl="24h"
+          m_rest="${m_rest}${SEP}${WHITE}$(human_num "$h_toks")${RESET}${MUTED} toks (${h_wl})${RESET}"
+        else
+          m_rest="${m_rest}${SEP}${DIM}usage pending${RESET}"
+        fi
+        ;;
+      *)
+        dispatches_5h=0
+        cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
+        if [ -n "$cutoff_5h" ] && [ -d "$HOME/.claude/logs" ]; then
+          for f in "$HOME/.claude/logs/${mid}"-*.log \
+                   "$HOME/.claude/logs/llm-dispatch-${mid}"-*.log; do
+            [ -f "$f" ] || continue
+            fm=$(stat -f "%m" "$f" 2>/dev/null)
+            [ -n "$fm" ] && [ "$fm" -ge "$cutoff_5h" ] && dispatches_5h=$((dispatches_5h+1))
+          done
+        fi
+        if [ -n "$m_cap" ] && [ "$m_cap" != "null" ] && [ "$m_cap" -gt 0 ] 2>/dev/null; then
+          d_pct=$(awk "BEGIN{printf \"%d\", ($dispatches_5h/$m_cap)*100 + 0.5}")
+          [ "$d_pct" -gt 100 ] && d_pct=100
+          d_bar=$(make_bar "$d_pct" 8)
+          m_rest="${m_rest}${SEP}${d_bar} ${WHITE}${dispatches_5h}${RESET}${MUTED}/${m_cap}  5h${RESET}"
+        else
+          m_rest="${m_rest}${SEP}${DIM}${dispatches_5h} dispatches (5h)${RESET}"
+        fi
+        ;;
+    esac
 
     # Last dispatch info from last_file
     if [ -f "$m_last" ]; then
@@ -471,24 +586,44 @@ if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
           m_status_color="${WHITE}"
           [ "$m_status" = "failed" ] && m_status_color="${RED}"
           m_task_str=""
-          [ -n "$m_task" ] && m_task_str="${WHITE}${m_task}${RESET}${DIM} · ${RESET}"
-          m_part="${m_part}${SEP}${DIM}last:${RESET} ${m_task_str}${m_age_color}${m_age_str}${RESET}${DIM} · ${m_elapsed}s${RESET}"
+          [ -n "$m_task" ] && m_task_str="${FORE}${m_task}${RESET}  "
+          m_rest="${m_rest}${SEP}${DIM}last${RESET}  ${m_task_str}${m_age_color}${m_age_str}${RESET}${MUTED}  ${m_elapsed}s${RESET}"
         fi
       fi
     else
-      m_part="${m_part}${SEP}${DIM}no dispatches yet${RESET}"
+      m_rest="${m_rest}${SEP}${DIM}last${RESET}  ${MUTED}—  idle${RESET}"
     fi
 
-    out="${out}\n${m_part}"
+    lead_arr+=( "$m_lead" )
+    rest_arr+=( "$m_rest" )
     row_count=$((row_count + 1))
   done <<EOF
 $model_ids
 EOF
 
+  # Pad every lead to the widest visible lead so the first separator — and the
+  # gauge column after it — line up vertically across all rows.
+  maxw=0
+  vw_arr=()
+  for idx in "${!lead_arr[@]}"; do
+    w=$(visible_width "${lead_arr[$idx]}")
+    vw_arr[$idx]=$w
+    [ "$w" -gt "$maxw" ] && maxw=$w
+  done
+  out=""
+  for idx in "${!lead_arr[@]}"; do
+    pad=$((maxw - ${vw_arr[$idx]}))
+    spaces=""
+    [ "$pad" -gt 0 ] && spaces=$(printf "%*s" "$pad" "")
+    [ "$idx" -gt 0 ] && out="${out}\n"
+    out="${out}${lead_arr[$idx]}${spaces}${rest_arr[$idx]}"
+  done
+
 else
 
   # ── FALLBACK PATH — original hardcoded Codex + Gemini rows ───────────────
   # Preserved verbatim so installs without orchestrator-models.json are unaffected.
+  out="${row1_lead}${row1_rest}"
 
   codex_line=""
   codex_auth_cache="$HOME/.claude/codex-auth-cache.txt"
@@ -616,7 +751,7 @@ else
       codex_part="${codex_part}${SEP}${DIM}no dispatches yet${RESET}"
     fi
 
-    codex_line="$codex_part"
+    codex_line="${MUTED}  ╰  ${RESET}${codex_part}"
   fi
 
   [ -n "$codex_line" ] && out="${out}\n${codex_line}"
@@ -715,7 +850,7 @@ else
       gemini_part="${gemini_part}${SEP}${DIM}no dispatches yet${RESET}"
     fi
 
-    gemini_line="$gemini_part"
+    gemini_line="${MUTED}  ╰  ${RESET}${gemini_part}"
   fi
 
   [ -n "$gemini_line" ] && out="${out}\n${gemini_line}"

@@ -11,7 +11,7 @@
 #   HERMES_USAGE_DAYS   window to analyze (default: 1 → labelled "24h")
 set -euo pipefail
 
-CACHE="$HOME/.claude/hermes-usage-cache"
+CACHE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hermes-usage-cache"
 HERMES="${HERMES_BIN:-$HOME/.local/bin/hermes}"
 DAYS="${HERMES_USAGE_DAYS:-1}"
 

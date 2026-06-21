@@ -33,7 +33,7 @@ if [ ! -f "$PROMPT_FILE" ]; then
   exit 2
 fi
 
-REGISTRY="$HOME/.claude/orchestrator-models.json"
+REGISTRY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/orchestrator-models.json"
 
 if [ ! -f "$REGISTRY" ]; then
   echo "error: model registry not found: $REGISTRY" >&2
@@ -81,7 +81,7 @@ if ! command -v "$MODEL_COMMAND" >/dev/null 2>&1; then
   exit 1
 fi
 
-CLAUDE_DIR="$HOME/.claude"
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 LOG_DIR="$CLAUDE_DIR/logs"
 mkdir -p "$LOG_DIR"
 mkdir -p "$(dirname "$LAST_FILE")"

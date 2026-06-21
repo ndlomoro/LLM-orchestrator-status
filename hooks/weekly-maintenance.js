@@ -16,10 +16,10 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { HOME, logEvent, readStdin } = require('./lib/hook-utils');
+const { CLAUDE_DIR, logEvent, readStdin } = require('./lib/hook-utils');
 
 const HOOK = 'weekly-maintenance';
-const MARKER = path.join(HOME, '.claude/.weekly-maintenance-last-run');
+const MARKER = path.join(CLAUDE_DIR, '.weekly-maintenance-last-run');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 function isStale() {
@@ -52,8 +52,8 @@ async function main() {
 
   if (isStale()) {
     logEvent(HOOK, 'run', 'start');
-    fireBackground(path.join(HOME, '.claude/scripts/rotate-logs.sh'), ['--quiet']);
-    fireBackground(path.join(HOME, '.claude/scripts/gemini-refresh-model-cache.sh'), ['--quiet']);
+    fireBackground(path.join(CLAUDE_DIR, 'scripts/rotate-logs.sh'), ['--quiet']);
+    fireBackground(path.join(CLAUDE_DIR, 'scripts/gemini-refresh-model-cache.sh'), ['--quiet']);
     try {
       fs.writeFileSync(MARKER, new Date().toISOString() + '\n');
     } catch (err) {

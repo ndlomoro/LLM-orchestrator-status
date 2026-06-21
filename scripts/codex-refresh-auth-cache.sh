@@ -9,7 +9,7 @@
 set -uo pipefail
 
 AUTH_JSON="$HOME/.codex/auth.json"
-CACHE="$HOME/.claude/codex-auth-cache.txt"
+CACHE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/codex-auth-cache.txt"
 
 mkdir -p "$(dirname "$CACHE")"
 

@@ -33,7 +33,7 @@ for arg in "$@"; do
   esac
 done
 
-CACHE_FILE="$HOME/.claude/gemini-model-cache.txt"
+CACHE_FILE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/gemini-model-cache.txt"
 
 if ! command -v gemini >/dev/null 2>&1; then
   [ "$QUIET" -eq 0 ] && echo "error: gemini CLI not found" >&2

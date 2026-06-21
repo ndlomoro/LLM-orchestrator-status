@@ -16,7 +16,11 @@ const fs = require('fs');
 const path = require('path');
 
 const HOME = process.env.HOME || '/tmp';
-const HOOKS_DIR = path.join(HOME, '.claude', 'hooks');
+// Honor CLAUDE_CONFIG_DIR so a second account (e.g. claude-blu, which runs with
+// CLAUDE_CONFIG_DIR=~/.claude-blu) gets a fully isolated orchestrator. Defaults
+// to ~/.claude. Exported so individual hooks resolve their paths from one place.
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
+const HOOKS_DIR = path.join(CLAUDE_DIR, 'hooks');
 const UNIFIED_LOG = path.join(HOOKS_DIR, 'orchestrator.log');
 const DEBUG = !!(process.env.ORCHESTRATOR_DEBUG || process.env.RUFLO_DEBUG);
 
@@ -100,6 +104,7 @@ function userPromptContext(message) {
 
 module.exports = {
   HOME,
+  CLAUDE_DIR,
   HOOKS_DIR,
   UNIFIED_LOG,
   DEBUG,

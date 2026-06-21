@@ -25,7 +25,7 @@ if [ -z "$SPEC_FILE" ] || [ ! -f "$SPEC_FILE" ]; then
   exit 2
 fi
 
-CLAUDE_DIR="$HOME/.claude"
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 LOG_DIR="$CLAUDE_DIR/logs"
 mkdir -p "$LOG_DIR"
 

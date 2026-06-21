@@ -15,7 +15,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CLAUDE_DIR="$HOME/.claude"
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 BACKUP_DIR="$CLAUDE_DIR/backups/pre-install-$(date +%Y%m%dT%H%M%S)"
 
 MODE="symlink"
@@ -86,7 +86,7 @@ COMP_FILES_5="scripts/rotate-logs.sh:scripts/rotate-logs.sh hooks/weekly-mainten
 COMP_COUNT=6
 
 # Statusline files — always installed (no prompt).
-STATUSLINE_FILES="statusline.sh:statusline.sh"
+STATUSLINE_FILES="statusline.sh:statusline.sh scripts/hermes-usage-refresh.sh:scripts/hermes-usage-refresh.sh"
 
 # Shared hook libraries — installed whenever ANY hook component is selected.
 # All hooks require hook-utils; ruflo additionally requires classifier.
@@ -328,7 +328,7 @@ run_model_wizard() {
   # It is decoupled from which dispatch component was selected: detected
   # codex/gemini binaries are added with sensible defaults so the statusline
   # rows and /dispatch work out of the box.
-  REGISTRY_FILE="$HOME/.claude/orchestrator-models.json"
+  REGISTRY_FILE="$CLAUDE_DIR/orchestrator-models.json"
   MODELS_TMP="$(mktemp /tmp/orchestrator-models-XXXXXX.txt)"
   trap 'rm -f "$MODELS_TMP"' EXIT
 
@@ -351,13 +351,13 @@ run_model_wizard() {
     cbin="$(_autodetect_bin codex)"
     if [ -n "$cbin" ]; then
       _emit_model_json "codex" "codex plus" "gpt-5.4" "$cbin" \
-        "exec {prompt_text}" "50" "#10a37f" "~/.claude/codex-last.json" >> "$MODELS_TMP"
+        "exec {prompt_text}" "50" "#10a37f" "$CLAUDE_DIR/codex-last.json" >> "$MODELS_TMP"
       echo "  + codex ($cbin)"
     fi
     gbin="$(_autodetect_bin gemini)"
     if [ -n "$gbin" ]; then
       _emit_model_json "gemini" "gemini pro" "3.1-pro-preview" "$gbin" \
-        "--yolo -m gemini-3.1-pro-preview -p {prompt_text}" "100" "#9c5df7" "~/.claude/gemini-last.json" >> "$MODELS_TMP"
+        "--yolo -m gemini-3.1-pro-preview -p {prompt_text}" "100" "#9c5df7" "$CLAUDE_DIR/gemini-last.json" >> "$MODELS_TMP"
       echo "  + gemini ($gbin)"
     fi
   else
@@ -380,7 +380,7 @@ run_model_wizard() {
         _emit_model_json \
           "codex" "$codex_disp" "$codex_mlabel" \
           "$codex_bin" "exec {prompt_text}" \
-          "$codex_cap" "#10a37f" "~/.claude/codex-last.json" \
+          "$codex_cap" "#10a37f" "$CLAUDE_DIR/codex-last.json" \
           >> "$MODELS_TMP"
         ;;
     esac
@@ -397,7 +397,7 @@ run_model_wizard() {
         _emit_model_json \
           "gemini" "$gemini_disp" "$gemini_mlabel" \
           "$gemini_bin" "--yolo -m gemini-3.1-pro-preview -p {prompt_text}" \
-          "$gemini_cap" "#9c5df7" "~/.claude/gemini-last.json" \
+          "$gemini_cap" "#9c5df7" "$CLAUDE_DIR/gemini-last.json" \
           >> "$MODELS_TMP"
         ;;
     esac
@@ -425,7 +425,7 @@ run_model_wizard() {
       _prompt_field "  5h rate limit (blank = no bar)" "" xcap
       _prompt_field "  Color (#rrggbb, blank = white)"  "" xcol
       [ -z "$xcol" ] && xcol="#e6e6e6"
-      xlast="~/.claude/${xid}-last.json"
+      xlast="$CLAUDE_DIR/${xid}-last.json"
       _emit_model_json \
         "$xid" "$xdisp" "$xlabel" "$xcmd" "$xargs" "$xcap" "$xcol" "$xlast" \
         >> "$MODELS_TMP"
@@ -457,9 +457,9 @@ build_hook_specs() {
     specs="$(jq -c --arg e "$1" --arg m "$2" --arg c "$3" --arg k "$4" \
       '. + [{event:$e, matcher:$m, command:$c, match:$k}]' <<<"$specs")"
   }
-  [ "${INSTALL_2:-0}" -eq 1 ] && _add "UserPromptSubmit" "" "node ~/.claude/hooks/auto-budget-check.js" "auto-budget-check.js"
-  [ "${INSTALL_4:-0}" -eq 1 ] && _add "PreToolUse" "Agent" "node ~/.claude/hooks/ruflo-model-enforcer.js" "ruflo-model-enforcer.js"
-  [ "${INSTALL_5:-0}" -eq 1 ] && _add "SessionStart" "" "node ~/.claude/hooks/weekly-maintenance.js" "weekly-maintenance.js"
+  [ "${INSTALL_2:-0}" -eq 1 ] && _add "UserPromptSubmit" "" "node $CLAUDE_DIR/hooks/auto-budget-check.js" "auto-budget-check.js"
+  [ "${INSTALL_4:-0}" -eq 1 ] && _add "PreToolUse" "Agent" "node $CLAUDE_DIR/hooks/ruflo-model-enforcer.js" "ruflo-model-enforcer.js"
+  [ "${INSTALL_5:-0}" -eq 1 ] && _add "SessionStart" "" "node $CLAUDE_DIR/hooks/weekly-maintenance.js" "weekly-maintenance.js"
   printf '%s' "$specs"
 }
 
@@ -477,10 +477,10 @@ print_settings_snippet() {
 # existing file, and writes atomically. Honors --dry-run.
 # ---------------------------------------------------------------------------
 merge_settings() {
-  local SETTINGS="$HOME/.claude/settings.json"
+  local SETTINGS="$CLAUDE_DIR/settings.json"
   local specs sl input merged
   specs="$(build_hook_specs)"
-  sl='{"type":"command","command":"bash ~/.claude/statusline.sh","padding":2,"refreshInterval":10}'
+  sl="$(jq -nc --arg cmd "bash $CLAUDE_DIR/statusline.sh" '{type:"command",command:$cmd,padding:2,refreshInterval:10}')"
 
   # jq program: set statusLine (only if not already pointing at statusline.sh),
   # then fold in each hook spec idempotently.

@@ -10,10 +10,16 @@
 
 input=$(cat)
 
+# Base config dir — honors CLAUDE_CONFIG_DIR so a second account (e.g. claude-blu,
+# which runs with CLAUDE_CONFIG_DIR=~/.claude-blu) gets a fully isolated orchestrator.
+# Defaults to ~/.claude. External CLI homes (~/.codex, ~/.gemini, ~/.hermes) are NOT
+# config-dir-relative and stay as-is.
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
 # ── Write session state cache so slash commands can read current rate-limit
 # state without re-plumbing Claude Code's internal session info. Statusline
 # already gets this every ~10s via stdin, so it's the cheapest capture point.
-SESSION_STATE="$HOME/.claude/.session-state.json"
+SESSION_STATE="$CLAUDE_DIR/.session-state.json"
 echo "$input" | jq --arg ts "$(date -u +%s)" '{
   timestamp: ($ts | tonumber),
   model: (.model.display_name // null),
@@ -312,7 +318,7 @@ if [ -n "$cwd" ]; then
     # would see that owner's handle in their statusline.
     is_my_account=0
     if [ -n "$owner" ] && command -v gh >/dev/null 2>&1; then
-      gh_accounts_cache="$HOME/.claude/.gh-accounts-cache"
+      gh_accounts_cache="$CLAUDE_DIR/.gh-accounts-cache"
       cache_age=99999
       if [ -f "$gh_accounts_cache" ]; then
         cache_mtime=$(stat -f %m "$gh_accounts_cache" 2>/dev/null || stat -c %Y "$gh_accounts_cache" 2>/dev/null || echo 0)
@@ -416,7 +422,7 @@ row1_rest="${row1_rest}${SEP}${cost_part}  ${elapsed_part}"
 # The two paths are mutually exclusive. Registry wins when the file exists.
 # ─────────────────────────────────────────────────────────────────────────────
 
-REGISTRY="$HOME/.claude/orchestrator-models.json"
+REGISTRY="$CLAUDE_DIR/orchestrator-models.json"
 
 if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
 
@@ -510,9 +516,9 @@ if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
       volume)
         vol_5h=0
         cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
-        if [ -n "$cutoff_5h" ] && [ -d "$HOME/.claude/logs" ]; then
-          for f in "$HOME/.claude/logs/${mid}"-*.log \
-                   "$HOME/.claude/logs/llm-dispatch-${mid}"-*.log; do
+        if [ -n "$cutoff_5h" ] && [ -d "$CLAUDE_DIR/logs" ]; then
+          for f in "$CLAUDE_DIR/logs/${mid}"-*.log \
+                   "$CLAUDE_DIR/logs/llm-dispatch-${mid}"-*.log; do
             [ -f "$f" ] || continue
             fm=$(stat -f "%m" "$f" 2>/dev/null)
             if [ -n "$fm" ] && [ "$fm" -ge "$cutoff_5h" ]; then
@@ -524,8 +530,8 @@ if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
         m_rest="${m_rest}${SEP}${WHITE}$(human_num "$vol_5h")${RESET}${MUTED} chars (5h)${RESET}"
         ;;
       hermes_insights)
-        h_cache="$HOME/.claude/hermes-usage-cache"
-        h_refresh="$HOME/.claude/scripts/hermes-usage-refresh.sh"
+        h_cache="$CLAUDE_DIR/hermes-usage-cache"
+        h_refresh="$CLAUDE_DIR/scripts/hermes-usage-refresh.sh"
         h_age=99999
         if [ -f "$h_cache" ]; then
           h_mtime=$(stat -f %m "$h_cache" 2>/dev/null || echo 0)
@@ -547,9 +553,9 @@ if [ -f "$REGISTRY" ] && jq empty "$REGISTRY" 2>/dev/null; then
       *)
         dispatches_5h=0
         cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
-        if [ -n "$cutoff_5h" ] && [ -d "$HOME/.claude/logs" ]; then
-          for f in "$HOME/.claude/logs/${mid}"-*.log \
-                   "$HOME/.claude/logs/llm-dispatch-${mid}"-*.log; do
+        if [ -n "$cutoff_5h" ] && [ -d "$CLAUDE_DIR/logs" ]; then
+          for f in "$CLAUDE_DIR/logs/${mid}"-*.log \
+                   "$CLAUDE_DIR/logs/llm-dispatch-${mid}"-*.log; do
             [ -f "$f" ] || continue
             fm=$(stat -f "%m" "$f" 2>/dev/null)
             [ -n "$fm" ] && [ "$fm" -ge "$cutoff_5h" ] && dispatches_5h=$((dispatches_5h+1))
@@ -626,10 +632,10 @@ else
   out="${row1_lead}${row1_rest}"
 
   codex_line=""
-  codex_auth_cache="$HOME/.claude/codex-auth-cache.txt"
-  codex_last_json="$HOME/.claude/codex-last.json"
+  codex_auth_cache="$CLAUDE_DIR/codex-auth-cache.txt"
+  codex_last_json="$CLAUDE_DIR/codex-last.json"
   codex_auth_src="$HOME/.codex/auth.json"
-  codex_refresh="$HOME/.claude/scripts/codex-refresh-auth-cache.sh"
+  codex_refresh="$CLAUDE_DIR/scripts/codex-refresh-auth-cache.sh"
 
   # Lazy refresh: regenerate cache when auth.json is newer or cache missing.
   if [ -f "$codex_auth_src" ] && [ -x "$codex_refresh" ]; then
@@ -685,10 +691,10 @@ else
     codex_cap_5h="${CODEX_DISPATCH_CAP_5H:-50}"
     dispatches_5h=0
     total_toks_5h=0
-    if [ -d "$HOME/.claude/logs" ]; then
+    if [ -d "$CLAUDE_DIR/logs" ]; then
       cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
       if [ -n "$cutoff_5h" ]; then
-        for f in "$HOME"/.claude/logs/codex-*.log; do
+        for f in "$CLAUDE_DIR"/logs/codex-*.log; do
           [ -f "$f" ] || continue
           m=$(stat -f "%m" "$f" 2>/dev/null)
           if [ -n "$m" ] && [ "$m" -ge "$cutoff_5h" ]; then
@@ -758,13 +764,13 @@ else
 
   # Gemini row
   gemini_line=""
-  gemini_last_json="$HOME/.claude/gemini-last.json"
+  gemini_last_json="$CLAUDE_DIR/gemini-last.json"
   gemini_creds="$HOME/.gemini/oauth_creds.json"
 
   if command -v gemini >/dev/null 2>&1 && [ -f "$gemini_creds" ]; then
     gemini_part="${GEMINI_PURPLE}${BOLD}gemini pro${RESET}"
 
-    gemini_model_cache="$HOME/.claude/gemini-model-cache.txt"
+    gemini_model_cache="$CLAUDE_DIR/gemini-model-cache.txt"
     if [ -f "$gemini_model_cache" ]; then
       gemini_model=$(head -1 "$gemini_model_cache" | tr -d '[:space:]')
       gemini_model_short="${gemini_model#gemini-}"
@@ -784,10 +790,10 @@ else
     gemini_cap_5h="${GEMINI_DISPATCH_CAP_5H:-100}"
     gemini_dispatches_5h=0
     gemini_chars_5h=0
-    if [ -d "$HOME/.claude/logs" ]; then
+    if [ -d "$CLAUDE_DIR/logs" ]; then
       gemini_cutoff_5h=$(date -u -v-5H +%s 2>/dev/null)
       if [ -n "$gemini_cutoff_5h" ]; then
-        for f in "$HOME"/.claude/logs/gemini-*.log; do
+        for f in "$CLAUDE_DIR"/logs/gemini-*.log; do
           [ -f "$f" ] || continue
           m=$(stat -f "%m" "$f" 2>/dev/null)
           if [ -n "$m" ] && [ "$m" -ge "$gemini_cutoff_5h" ]; then

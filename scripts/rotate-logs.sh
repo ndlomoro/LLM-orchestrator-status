@@ -6,7 +6,7 @@
 #
 # Exit 0 always (non-critical maintenance — don't fail session start).
 
-LOG_DIR="$HOME/.claude/logs"
+LOG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs"
 DAYS=30
 QUIET=0
 

@@ -16,11 +16,11 @@
 const fs = require('fs');
 const path = require('path');
 const {
-  HOME, logEvent, readStdin, emitEmpty, emit, failSafe, userPromptContext,
+  CLAUDE_DIR, logEvent, readStdin, emitEmpty, emit, failSafe, userPromptContext,
 } = require('./lib/hook-utils');
 
 const HOOK = 'auto-budget';
-const STATE_FILE = path.join(HOME, '.claude/.session-state.json');
+const STATE_FILE = path.join(CLAUDE_DIR, '.session-state.json');
 const STALE_MS = 60 * 1000; // session-state should be refreshed by the statusline ~every 10s
 
 // Execution-intent patterns. Word boundaries to reduce false positives.

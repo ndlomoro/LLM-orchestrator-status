@@ -67,6 +67,40 @@ test('ruflo: malformed stdin degrades safely to empty object (exit 0)', () => {
   assert.deepEqual(parsed, {});
 });
 
+// ── Default-tier pinning: no model specified => actively route (cheap-by-default) ─
+// When the caller omits `model`, the Agent would otherwise inherit the parent's
+// (opus). The hook must actively pin the classified tier so the default path is
+// cheap, not silently opus.
+test('ruflo: unspecified model + no signal pins to the sonnet default', () => {
+  const { parsed } = runHook('ruflo-model-enforcer.js', {
+    tool_input: { description: 'the quick brown fox jumped over fences' },
+  });
+  const h = parsed.hookSpecificOutput;
+  assert.ok(h, 'emits a decision rather than staying hands-off');
+  assert.equal(h.updatedInput.model, 'sonnet');
+});
+
+test('ruflo: unspecified model upgrades to opus on a clear opus signal', () => {
+  const { parsed } = runHook('ruflo-model-enforcer.js', {
+    tool_input: { description: 'architect a multi-tenant security model and analyze the tradeoffs' },
+  });
+  assert.equal(parsed.hookSpecificOutput.updatedInput.model, 'opus');
+});
+
+test('ruflo: unspecified model downgrades to haiku on a strong cheap signal', () => {
+  const { parsed } = runHook('ruflo-model-enforcer.js', {
+    tool_input: { description: 'find and list the config files' },
+  });
+  assert.equal(parsed.hookSpecificOutput.updatedInput.model, 'haiku');
+});
+
+test('ruflo: unspecified model + short description still pins the sonnet default', () => {
+  const { parsed } = runHook('ruflo-model-enforcer.js', {
+    tool_input: { description: 'go' },
+  });
+  assert.equal(parsed.hookSpecificOutput.updatedInput.model, 'sonnet');
+});
+
 // ── auto-budget-check ─────────────────────────────────────────────────────────
 test('auto-budget: fires with UserPromptSubmit contract when over threshold', () => {
   const { parsed } = runHook(

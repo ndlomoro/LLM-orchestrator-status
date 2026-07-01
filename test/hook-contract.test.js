@@ -136,3 +136,26 @@ test('weekly-maintenance: emits empty object and never throws', () => {
   const { parsed } = runHook('weekly-maintenance.js', {});
   assert.deepEqual(parsed, {});
 });
+
+// ── dispatch-suggester ────────────────────────────────────────────────────────
+test('dispatch-suggester: candidate prompt injects a /dispatch nudge', () => {
+  const { parsed } = runHook('dispatch-suggester.js', {
+    prompt: 'convert src/a.js src/b.js src/c.js to esm modules',
+  });
+  assert.equal(typeof parsed.systemMessage, 'string');
+  const h = parsed.hookSpecificOutput;
+  assert.equal(h.hookEventName, 'UserPromptSubmit');
+  assert.match(h.additionalContext, /\/dispatch/);
+});
+
+test('dispatch-suggester: non-candidate prompt emits empty object', () => {
+  const { parsed } = runHook('dispatch-suggester.js', {
+    prompt: 'why is the build so slow lately?',
+  });
+  assert.deepEqual(parsed, {});
+});
+
+test('dispatch-suggester: malformed stdin degrades safely to empty object', () => {
+  const { parsed } = runHook('dispatch-suggester.js', null, { raw: 'not json{' });
+  assert.deepEqual(parsed, {});
+});

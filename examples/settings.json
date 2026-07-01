@@ -16,6 +16,10 @@
           {
             "type": "command",
             "command": "node ~/.claude/hooks/auto-budget-check.js"
+          },
+          {
+            "type": "command",
+            "command": "node ~/.claude/hooks/dispatch-suggester.js"
           }
         ]
       }

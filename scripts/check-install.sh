@@ -113,6 +113,7 @@ else
     fi
   }
   check_hook "auto-budget-check.js"     "UserPromptSubmit" ""
+  check_hook "dispatch-suggester.js"    "UserPromptSubmit" ""
   check_hook "ruflo-model-enforcer.js"  "PreToolUse"       "Agent"
   check_hook "weekly-maintenance.js"    "SessionStart"     ""
 fi
@@ -127,6 +128,10 @@ if [ "$ANY_HOOK" -eq 1 ]; then
   if [ -e "$CLAUDE_DIR/hooks/ruflo-model-enforcer.js" ]; then
     [ -e "$CLAUDE_DIR/hooks/lib/classifier.js" ] && ok "hooks/lib/classifier.js present" \
       || fail "hooks/lib/classifier.js missing — ruflo will crash on require()"
+  fi
+  if [ -e "$CLAUDE_DIR/hooks/dispatch-suggester.js" ]; then
+    [ -e "$CLAUDE_DIR/hooks/lib/dispatch-classifier.js" ] && ok "hooks/lib/dispatch-classifier.js present" \
+      || fail "hooks/lib/dispatch-classifier.js missing — dispatch-suggester will crash on require()"
   fi
 else
   [ "$QUIET" -eq 0 ] && echo "  (no hooks installed)"

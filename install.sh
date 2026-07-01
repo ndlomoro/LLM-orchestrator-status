@@ -66,7 +66,7 @@ DISPATCH_GENERIC_FILES="scripts/llm-dispatch.sh:scripts/llm-dispatch.sh commands
 # Index 2: Budget check
 COMP_NAME_2="budget"
 COMP_LABEL_2="Budget check (/budget-check + auto-budget-check hook)"
-COMP_FILES_2="commands/budget-check.md:commands/budget-check.md hooks/auto-budget-check.js:hooks/auto-budget-check.js"
+COMP_FILES_2="commands/budget-check.md:commands/budget-check.md hooks/auto-budget-check.js:hooks/auto-budget-check.js hooks/dispatch-suggester.js:hooks/dispatch-suggester.js hooks/lib/dispatch-classifier.js:hooks/lib/dispatch-classifier.js"
 
 # Index 3: Execute-at-reset
 COMP_NAME_3="execute_at_reset"
@@ -434,10 +434,10 @@ run_model_wizard() {
 
   # ── Always write a valid registry (empty models array if nothing added) ──
   if [ -s "$MODELS_TMP" ]; then
-    jq -s 'map(.) | unique_by(.id) | {version: 1, models: .}' "$MODELS_TMP" \
+    jq -s 'map(.) | unique_by(.id) | {version: 1, dispatch_default: "codex", models: .}' "$MODELS_TMP" \
       > "$REGISTRY_FILE"
   else
-    printf '{\n  "version": 1,\n  "models": []\n}\n' > "$REGISTRY_FILE"
+    printf '{\n  "version": 1,\n  "dispatch_default": "codex",\n  "models": []\n}\n' > "$REGISTRY_FILE"
   fi
   echo "-> Wrote model registry: $REGISTRY_FILE"
   jq -r '.models[] | "   \(.id)  \(.command)"' "$REGISTRY_FILE" 2>/dev/null || true
@@ -458,6 +458,7 @@ build_hook_specs() {
       '. + [{event:$e, matcher:$m, command:$c, match:$k}]' <<<"$specs")"
   }
   [ "${INSTALL_2:-0}" -eq 1 ] && _add "UserPromptSubmit" "" "node $CLAUDE_DIR/hooks/auto-budget-check.js" "auto-budget-check.js"
+  [ "${INSTALL_2:-0}" -eq 1 ] && _add "UserPromptSubmit" "" "node $CLAUDE_DIR/hooks/dispatch-suggester.js" "dispatch-suggester.js"
   [ "${INSTALL_4:-0}" -eq 1 ] && _add "PreToolUse" "Agent" "node $CLAUDE_DIR/hooks/ruflo-model-enforcer.js" "ruflo-model-enforcer.js"
   [ "${INSTALL_5:-0}" -eq 1 ] && _add "SessionStart" "" "node $CLAUDE_DIR/hooks/weekly-maintenance.js" "weekly-maintenance.js"
   printf '%s' "$specs"

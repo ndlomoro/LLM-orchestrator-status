@@ -3,8 +3,10 @@
 A drop-in Claude Code setup that gives you:
 
 1. **A multi-row statusline** showing Claude context, rate-limits (5h + 7d with absolute reset clocks), cache savings, cost, plus dedicated rows for Codex and Gemini dispatch activity.
-2. **Four slash commands** that force-dispatch work to Codex or Gemini, budget-check a plan before committing to execution, and schedule plans for the next rate-limit window.
-3. **Two hooks** that warn you before a heavy turn blows the 5h window, and rotate dispatch logs weekly so `~/.claude/logs/` doesn't grow without bound.
+2. **Slash commands** that dispatch work to any registered CLI (Codex, Gemini, or your own), budget-check a plan before committing to execution, schedule plans for the next rate-limit window, and explain routing decisions.
+3. **Hooks** that warn you before a heavy turn blows the 5h window, suggest delegating delegable work to a cheaper CLI, route subagents to the cheapest model that fits, and rotate dispatch logs weekly so `~/.claude/logs/` doesn't grow without bound.
+
+Everything is **config-dir-aware** — it honors `CLAUDE_CONFIG_DIR`, so a second Claude account (e.g. one running with `CLAUDE_CONFIG_DIR=~/.claude-blu`) gets a fully isolated orchestrator with its own registry, logs, and session state.
 
 The core idea: keep Claude (Opus / Sonnet) on judgment, debugging, smoke-testing, and architecture. Delegate mechanical code generation and long-context / multi-modal work to Codex and Gemini — they're cheaper, sometimes faster, and each has a capability profile the other can't match.
 
@@ -85,14 +87,17 @@ Once installed and the settings.json snippet is merged, these are available via 
 | Hook | Event | What it does |
 |---|---|---|
 | `auto-budget-check.js` | `UserPromptSubmit` | Scans each prompt for execution-intent keywords (execute, implement, deploy, refactor…). If matched AND 5h usage ≥40%, injects a `[auto-budget]` advisory into the context so Claude sees it before starting. Escalates to 🚨 at ≥80%. |
+| `dispatch-suggester.js` | `UserPromptSubmit` | Classifies each prompt with a pure dispatch-worthiness classifier. When the work looks delegable, injects a **suggest-only** nudge naming the default CLI agent (from `dispatch_default` in the registry). It never runs a CLI and never rewrites your prompt — `/dispatch` stays human-in-the-loop. |
 | `weekly-maintenance.js` | `SessionStart` | Once per 7 days, rotates dispatch logs older than 30 days and refreshes the Gemini model cache. Runs in background (`child.unref()`) so session startup is never blocked. |
-| `ruflo-model-enforcer.js` | `PreToolUse` (Agent) | Optional. See below. |
+| `ruflo-model-enforcer.js` | `PreToolUse` (Agent) | Optional. Routes subagents to the cheapest model that fits. See below. |
 
 ### RuFlo (model routing)
 
 `hooks/ruflo-model-enforcer.js` fires on every `Agent` tool call and rewrites the `model` parameter to the cheapest tier that fits the task. It uses keyword heuristics — no external CLI, no network calls, no LLM inference. The whole thing is ~120 lines of Node.js with no dependencies.
 
 **How it works:** the routing logic lives in a pure, tested module, `hooks/lib/classifier.js`. It scores the agent's `description` field against three keyword lists (haiku / sonnet / opus) using **word-boundary matching** (so `add` doesn't fire inside `address`). The winning tier must beat a 0.5 confidence floor. The hook then AGREEs (model already right), REWRITEs (swap the model), or PASSES THROUGH. A **downgrade guard** protects you from misroutes: demoting from the caller's requested tier (e.g. opus → sonnet) requires ≥0.7 confidence **and** ≥2 keyword hits — a single weak signal can't strand a hard task on a weak model. Description length is only a tiebreaker between otherwise-equal tiers, not a vote toward opus.
+
+**Explicit vs implicit requests:** if the caller names a model, that request is treated conservatively and stays protected by the downgrade guard — a deliberate `opus` request with no cheap signal stays opus. If the caller names *no* model, the subagent would otherwise silently inherit the parent tier (usually opus). Instead the hook actively **pins the classified tier so the default path is cheap** — no signal → sonnet, strong cheap signal → haiku, architecture/debug signal → opus.
 
 **Writes:** `~/.claude/hooks/ruflo-last-route.txt` — a JSON record of the last routing decision (read by `/why-routed`). `~/.claude/hooks/orchestrator.log` — the unified, structured log every hook appends to (`timestamp | hook | event | outcome`). `tail -f` it to watch routing live.
 
@@ -161,11 +166,14 @@ To change the statusline colors, the gradient is defined in `pct_color()` near t
 
 `~/.claude/orchestrator-models.json` is the single source of truth for the statusline and `/dispatch`. The install wizard writes it; you can also edit it by hand.
 
+The top-level `dispatch_default` names the CLI the `dispatch-suggester` hook nudges toward when it detects delegable work. If it's absent or invalid, the suggester falls back to the first registered model, then to `codex`.
+
 ### Schema
 
 ```json
 {
   "version": 1,
+  "dispatch_default": "codex",
   "models": [
     {
       "id":             "qwen",
@@ -259,7 +267,8 @@ bash test/shell-tests.sh   # dispatcher (incl. injection rejection) + install se
 
 CI (`.github/workflows/ci.yml`) runs both suites plus shell/python syntax checks on every PR. Test layout:
 
-- `test/classifier.test.js` — golden table for `hooks/lib/classifier.js` (tier mapping, substring traps, downgrade guard).
+- `test/classifier.test.js` — golden table for `hooks/lib/classifier.js` (tier mapping, substring traps, downgrade guard, explicit-vs-implicit pin paths).
+- `test/dispatch-classifier.test.js` — golden table for `hooks/lib/dispatch-classifier.js` (dispatch-worthiness detection driving the suggester hook).
 - `test/hook-contract.test.js` — spawns each hook and asserts the exact stdout shape against Claude Code's hook contract.
 - `test/shell-tests.sh` — runs `llm-dispatch.sh` against a stub CLI (schema, exit-code passthrough, **injection rejection**) and runs `install.sh --all` into a temp `HOME`, asserting the doctor passes.
 

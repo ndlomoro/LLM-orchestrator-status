@@ -3,3 +3,4 @@
 *-last.json
 session-state.json
 .swarm/
+.DS_Store

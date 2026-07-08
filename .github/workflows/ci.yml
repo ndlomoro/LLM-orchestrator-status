@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Verify required tooling
+        run: |
+          node --version
+          jq --version
+          python3 --version
+
+      - name: JS unit + hook-contract tests
+        run: node --test
+
+      - name: Shell tests (dispatcher + install self-check)
+        run: bash test/shell-tests.sh
+
+      - name: Syntax-check shell scripts
+        run: |
+          for f in install.sh statusline.sh scripts/*.sh; do
+            bash -n "$f"
+          done
+
+      - name: Python helper syntax check
+        run: python3 -m py_compile scripts/lib/*.py
